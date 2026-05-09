@@ -1,0 +1,214 @@
+package com.platinumoon.echovision.ml
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.speech.tts.TextToSpeech
+import android.util.Log
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.util.Locale
+import kotlin.math.sqrt
+
+private const val TAG = "FaceRecognitionEngine"
+
+class FaceRecognitionEngine(
+    private val context: Context,
+    initialLocale: Locale = Locale.US
+) : TextToSpeech.OnInitListener {
+
+    private val prefs  = context.getSharedPreferences("registered_faces", Context.MODE_PRIVATE)
+    private var tts: TextToSpeech? = null
+    private var ttsLocale: Locale  = initialLocale
+    private var ttsReady           = false
+
+    private val faceDetector = FaceDetection.getClient(
+        FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setMinFaceSize(0.1f)
+            .build()
+    )
+
+    private var tflite: Interpreter? = null
+    private val registeredFaces = mutableMapOf<String, FloatArray>()
+
+    var lastUnrecognizedEmbedding: FloatArray? = null
+    var lastUnrecognizedDirection: String = "center"
+
+    init {
+        tts = TextToSpeech(context, this)
+        loadModel()
+        loadRegisteredFaces()
+    }
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            applyTtsLocale(ttsLocale)
+        }
+    }
+
+    private fun applyTtsLocale(locale: Locale) {
+        val result = tts?.setLanguage(locale)
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            Log.w(TAG, "TTS locale $locale not supported — falling back to US English")
+            tts?.setLanguage(Locale.US)
+        }
+    }
+
+    fun setLanguage(locale: Locale) {
+        ttsLocale = locale
+        if (ttsReady) applyTtsLocale(locale)
+    }
+
+    fun setSpeechRate(rate: Float) { tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f)) }
+    fun setPitch(pitch: Float)     { tts?.setPitch(pitch.coerceIn(0.5f, 2.0f)) }
+
+    // ── Model loading ─────────────────────────────────────────────────────────
+    private fun loadModel() {
+        try {
+            val afd = context.assets.openFd("mobilefacenet.tflite")
+            val buf = FileInputStream(afd.fileDescriptor).channel
+                .map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
+            tflite = Interpreter(buf)
+            Log.d(TAG, "MobileFaceNet loaded from assets")
+        } catch (e: Exception) {
+            Log.w(TAG, "MobileFaceNet not found — using fallback hash embeddings. Run download_models.sh")
+            tflite = null
+        }
+    }
+
+    private fun loadRegisteredFaces() {
+        prefs.all.forEach { (name, value) ->
+            if (value is String) {
+                try {
+                    registeredFaces[name] = value.split(",").map { it.toFloat() }.toFloatArray()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun registerLastFace(name: String): Boolean {
+        val emb = lastUnrecognizedEmbedding ?: return false
+        registeredFaces[name] = emb
+        prefs.edit().putString(name, emb.joinToString(",")).apply()
+        return true
+    }
+
+    fun deleteRegisteredFace(name: String) {
+        registeredFaces.remove(name)
+        prefs.edit().remove(name).apply()
+    }
+
+    fun listRegisteredFaces(): List<String> = registeredFaces.keys.toList()
+
+    // ── Image processing ──────────────────────────────────────────────────────
+    fun processImage(bitmap: Bitmap, direction: String = "center") {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        faceDetector.process(image)
+            .addOnSuccessListener { faces ->
+                if (faces.isEmpty()) {
+                    Log.d(TAG, "No face in crop")
+                    return@addOnSuccessListener
+                }
+                val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                    ?: return@addOnSuccessListener
+                val faceCrop = cropBitmap(bitmap, face.boundingBox)
+                if (faceCrop != null) {
+                    val emb      = getEmbedding(faceCrop)
+                    val identity = recognizeFace(emb)
+                    faceCrop.recycle()  // release face crop after embedding
+
+                    if (identity == "Unrecognized") {
+                        lastUnrecognizedEmbedding = emb
+                        lastUnrecognizedDirection = direction
+                        speak("Unrecognized person detected to the $direction.")
+                    } else {
+                        speak("$identity recognized.")
+                    }
+                }
+            }
+            .addOnFailureListener { Log.e(TAG, "Face detection failed", it) }
+    }
+
+    private fun speak(text: String) {
+        if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FaceRec")
+    }
+
+    private fun cropBitmap(src: Bitmap, rect: Rect): Bitmap? = try {
+        val x = rect.left.coerceAtLeast(0)
+        val y = rect.top.coerceAtLeast(0)
+        val w = rect.width().coerceAtMost(src.width - x)
+        val h = rect.height().coerceAtMost(src.height - y)
+        if (w > 0 && h > 0) Bitmap.createBitmap(src, x, y, w, h) else null
+    } catch (e: Exception) { null }
+
+    private fun getEmbedding(bitmap: Bitmap): FloatArray {
+        val scaled = Bitmap.createScaledBitmap(bitmap, 112, 112, false)
+        val pixels = IntArray(112 * 112)
+        scaled.getPixels(pixels, 0, 112, 0, 0, 112, 112)
+        scaled.recycle()
+
+        if (tflite != null) {
+            val buf = ByteBuffer.allocateDirect(1 * 112 * 112 * 3 * 4).apply {
+                order(ByteOrder.nativeOrder())
+                var p = 0
+                for (i in 0 until 112) for (j in 0 until 112) {
+                    val v = pixels[p++]
+                    putFloat(((v shr 16 and 0xFF) - 127.5f) / 128f)
+                    putFloat(((v shr 8  and 0xFF) - 127.5f) / 128f)
+                    putFloat(((v        and 0xFF) - 127.5f) / 128f)
+                }
+            }
+            val out = Array(1) { FloatArray(192) }
+            tflite!!.run(buf, out)
+            return normalize(out[0])
+        }
+
+        // Fallback: simple color-histogram embedding (192-d)
+        val emb = FloatArray(192)
+        var r = 0f; var g = 0f; var b = 0f
+        for (v in pixels) { r += (v shr 16 and 0xFF); g += (v shr 8 and 0xFF); b += (v and 0xFF) }
+        emb[0] = r / pixels.size; emb[1] = g / pixels.size; emb[2] = b / pixels.size
+        for (i in 3 until 192) emb[i] = emb[i % 3] * (1f - i * 0.004f)
+        return normalize(emb)
+    }
+
+    private fun normalize(v: FloatArray): FloatArray {
+        val norm = sqrt(v.fold(0f) { s, x -> s + x * x })
+        if (norm > 0f) for (i in v.indices) v[i] /= norm
+        return v
+    }
+
+    private fun recognizeFace(emb: FloatArray): String {
+        var best = "Unrecognized"
+        var maxSim = -1f
+        registeredFaces.forEach { (name, reg) ->
+            // Guard against size mismatch between fallback and model embeddings
+            if (reg.size != emb.size) return@forEach
+            val sim = cosineSimilarity(emb, reg)
+            if (sim > maxSim && sim > 0.78f) { maxSim = sim; best = name }
+        }
+        return best
+    }
+
+    private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
+        if (a.size != b.size) return 0f
+        var dot = 0f; var na = 0f; var nb = 0f
+        for (i in a.indices) { dot += a[i]*b[i]; na += a[i]*a[i]; nb += b[i]*b[i] }
+        return if (na == 0f || nb == 0f) 0f else dot / (sqrt(na) * sqrt(nb))
+    }
+
+    fun shutdown() {
+        tts?.stop()
+        tts?.shutdown()
+        tflite?.close()
+        faceDetector.close()
+    }
+}

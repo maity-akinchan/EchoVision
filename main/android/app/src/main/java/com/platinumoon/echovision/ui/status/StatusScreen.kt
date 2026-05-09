@@ -1,0 +1,186 @@
+package com.platinumoon.echovision.ui.status
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.platinumoon.echovision.connection.pi.PiConnectionManager
+import org.json.JSONObject
+
+@Composable
+fun StatusScreen() {
+    val connectionStatus by PiConnectionManager.connectionStatus.collectAsState()
+    val activeFeature    by PiConnectionManager.activeFeature.collectAsState()
+    val edgeVersion      by PiConnectionManager.edgeVersion.collectAsState()
+    val standaloneMode   by PiConnectionManager.standaloneMode.collectAsState()
+    val lastHb           by PiConnectionManager.lastHeartbeatMs.collectAsState()
+    val logs             by PiConnectionManager.logs.collectAsState()
+
+    // Human-readable heartbeat
+    val hbAgoMs = if (lastHb > 0) System.currentTimeMillis() - lastHb else -1L
+    val hbText  = when {
+        lastHb == 0L    -> "Waiting…"
+        hbAgoMs < 6000  -> "${hbAgoMs / 1000}s ago"
+        else            -> "${hbAgoMs / 1000}s ago ⚠"
+    }
+    val hbColor = when {
+        lastHb == 0L    -> Color(0xFF888888)
+        hbAgoMs < 6000  -> Color(0xFF4CAF50)
+        hbAgoMs < 12000 -> Color(0xFFFFC107)
+        else            -> Color(0xFFF44336)
+    }
+
+    // Parse latest environment detection
+    val latestDetections = remember(logs) {
+        logs.reversed().firstOrNull { it.contains("\"type\":") && it.contains("environment") }
+            ?.let { parseDetections(it) } ?: emptyList()
+    }
+
+    var showRegisterDialog by remember { mutableStateOf(false) }
+    var newFaceName        by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "EchoVision Status",
+            fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { contentDescription = "EchoVision Status page" }
+        )
+
+        // ── Connection card ────────────────────────────────────────────────
+        Card(modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Connection status: $connectionStatus" }) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (connectionStatus == "Connected") Icons.Filled.Bluetooth else Icons.Filled.BluetoothDisabled,
+                        contentDescription = null,
+                        tint = if (connectionStatus == "Connected") Color(0xFF2196F3) else Color(0xFF888888)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(connectionStatus, fontWeight = FontWeight.SemiBold)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Favorite, contentDescription = null, tint = hbColor, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Heartbeat: $hbText", color = hbColor, fontSize = 13.sp)
+                }
+                Text("Edge version: $edgeVersion", fontSize = 12.sp, color = Color(0xFF888888))
+                Text("Mode: $activeFeature", fontSize = 12.sp)
+                if (standaloneMode) {
+                    Text(
+                        "⚠ Standalone Mode — Pi offline",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { contentDescription = "Warning: Pi is offline, standalone mode active" }
+                    )
+                }
+            }
+        }
+
+        // ── Environment detections ─────────────────────────────────────────
+        Text("Environment", fontWeight = FontWeight.SemiBold)
+        if (latestDetections.isEmpty()) {
+            Text(
+                "Waiting for scene data…",
+                color = Color(0xFF888888),
+                modifier = Modifier.semantics { contentDescription = "No environment data yet" }
+            )
+        } else {
+            latestDetections.forEach { desc ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = desc },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Text(desc, modifier = Modifier.padding(10.dp), fontSize = 14.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // ── Calibration actions ────────────────────────────────────────────
+        Text("Device Actions", fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { PiConnectionManager.sendCalibrationCommand("exposure") },
+                modifier = Modifier.weight(1f).semantics { contentDescription = "Calibrate camera exposure on Pi" }
+            ) { Text("Calibrate Exposure", fontSize = 12.sp) }
+
+            OutlinedButton(
+                onClick = { PiConnectionManager.resetMotionBaseline() },
+                modifier = Modifier.weight(1f).semantics { contentDescription = "Reset motion detection baseline on Pi" }
+            ) { Text("Reset Motion", fontSize = 12.sp) }
+        }
+
+        Button(
+            onClick = { showRegisterDialog = true },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Register the last unrecognized face with a name" }
+        ) {
+            Icon(Icons.Filled.PersonAdd, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Register Last Unrecognized Face")
+        }
+
+        if (showRegisterDialog) {
+            AlertDialog(
+                onDismissRequest = { showRegisterDialog = false },
+                title = { Text("Register Face") },
+                text = {
+                    Column {
+                        Text("Enter the name for the last detected person:")
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = newFaceName,
+                            onValueChange = { newFaceName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            modifier = Modifier.semantics { contentDescription = "Enter person name field" }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            PiConnectionManager.faceEngine?.registerLastFace(newFaceName)
+                            showRegisterDialog = false
+                            newFaceName = ""
+                        },
+                        modifier = Modifier.semantics { contentDescription = "Save face registration" }
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showRegisterDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+}
+
+/** Convert JSON detection log entry into human-readable strings. */
+private fun parseDetections(json: String): List<String> {
+    return try {
+        val obj   = JSONObject(json)
+        val arr   = obj.getJSONArray("detections")
+        (0 until arr.length()).map { i ->
+            val d       = arr.getJSONObject(i)
+            val label   = d.optString("label", "object").replaceFirstChar { it.uppercaseChar() }
+            val prox    = d.optString("proximity", "nearby")
+            val dir     = d.optString("direction", "ahead")
+            val conf    = (d.optDouble("confidence", 0.0) * 100).toInt()
+            "$label detected $prox, to the $dir ($conf%)"
+        }
+    } catch (e: Exception) { listOf("Could not parse detection data") }
+}

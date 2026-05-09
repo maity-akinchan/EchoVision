@@ -1,0 +1,25 @@
+# Models (Instructions in README.md)
+*.tflite
+ota_keys/
+__pycache__/
+*.pyc
+*.pyo
+~/.config/echovision/
+*.pt
+main/edge/models/*
+!main/edge/models/labels.txt
+
+# Android
+.gradle/
+build/
+local.properties
+*.apk
+
+# Python
+__pycache__/
+.conda/
+.env
+
+# Zig
+zig-out/
+zig-cache/

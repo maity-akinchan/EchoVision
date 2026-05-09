@@ -1,0 +1,15 @@
+.vscode/
+.agent/
+
+.env
+.env*
+
+ota_keys/
+
+main/android/app/debug/
+main/android/app/release/
+main/android/app/build/
+main/android/app/out/
+main/android/app/reports/
+main/android/app/output-mapping.json
+

@@ -1,0 +1,57 @@
+{
+    "model_id": "rf_detr",
+    "model_name": "RF-DETR",
+    "runtime": "tflite",
+    "precision": "float",
+    "tool_versions": {
+        "qairt": "2.45.0.260326154327",
+        "litert": "1.4.3"
+    },
+    "model_files": {
+        "rf_detr.tflite": {
+            "inputs": {
+                "image": {
+                    "shape": [
+                        1,
+                        560,
+                        560,
+                        3
+                    ],
+                    "dtype": "float32",
+                    "io_type": "image",
+                    "image_metadata": {},
+                    "value_range": [
+                        0.0,
+                        1.0
+                    ]
+                }
+            },
+            "outputs": {
+                "boxes": {
+                    "shape": [
+                        1,
+                        300,
+                        4
+                    ],
+                    "dtype": "float32",
+                    "io_type": "bbox",
+                    "bbox_metadata": {}
+                },
+                "logits": {
+                    "shape": [
+                        1,
+                        300
+                    ],
+                    "dtype": "float32"
+                },
+                "classes": {
+                    "shape": [
+                        1,
+                        300
+                    ],
+                    "dtype": "int32"
+                }
+            }
+        }
+    }
+}
