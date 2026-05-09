@@ -8,6 +8,7 @@ import android.net.wifi.p2p.WifiP2pManager
 import android.util.Log
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.io.ByteArrayOutputStream
 import java.net.ServerSocket
 import javax.crypto.Mac

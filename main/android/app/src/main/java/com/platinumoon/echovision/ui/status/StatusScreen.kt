@@ -49,7 +49,7 @@ fun StatusScreen() {
     var newFaceName        by remember { mutableStateOf("") }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().padding(16.dp, 42.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(

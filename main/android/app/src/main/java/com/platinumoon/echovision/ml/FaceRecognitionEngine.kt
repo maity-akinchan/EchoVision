@@ -36,15 +36,17 @@ class FaceRecognitionEngine(
     )
 
     private var tflite: Interpreter? = null
-    private val registeredFaces = mutableMapOf<String, FloatArray>()
+    private val registeredFaces = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
 
     var lastUnrecognizedEmbedding: FloatArray? = null
     var lastUnrecognizedDirection: String = "center"
 
     init {
         tts = TextToSpeech(context, this)
-        loadModel()
-        loadRegisteredFaces()
+        Thread {
+            loadModel()
+            loadRegisteredFaces()
+        }.start()
     }
 
     override fun onInit(status: Int) {
@@ -55,10 +57,15 @@ class FaceRecognitionEngine(
     }
 
     private fun applyTtsLocale(locale: Locale) {
-        val result = tts?.setLanguage(locale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            Log.w(TAG, "TTS locale $locale not supported — falling back to US English")
-            tts?.setLanguage(Locale.US)
+        try {
+            val result = tts?.setLanguage(locale)
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                Log.w(TAG, "TTS locale $locale not supported — falling back to US English")
+                tts?.setLanguage(Locale.US)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to apply TTS locale", e)
+            ttsReady = false
         }
     }
 
@@ -67,8 +74,12 @@ class FaceRecognitionEngine(
         if (ttsReady) applyTtsLocale(locale)
     }
 
-    fun setSpeechRate(rate: Float) { tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f)) }
-    fun setPitch(pitch: Float)     { tts?.setPitch(pitch.coerceIn(0.5f, 2.0f)) }
+    fun setSpeechRate(rate: Float) {
+        try { tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f)) } catch (e: Exception) { Log.e(TAG, "Failed to set speech rate", e) }
+    }
+    fun setPitch(pitch: Float) {
+        try { tts?.setPitch(pitch.coerceIn(0.5f, 2.0f)) } catch (e: Exception) { Log.e(TAG, "Failed to set pitch", e) }
+    }
 
     // ── Model loading ─────────────────────────────────────────────────────────
     private fun loadModel() {
@@ -138,7 +149,14 @@ class FaceRecognitionEngine(
     }
 
     private fun speak(text: String) {
-        if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FaceRec")
+        if (ttsReady) {
+            try {
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FaceRec")
+            } catch (e: Exception) {
+                Log.e(TAG, "TTS speak failed", e)
+                ttsReady = false
+            }
+        }
     }
 
     private fun cropBitmap(src: Bitmap, rect: Rect): Bitmap? = try {
@@ -206,8 +224,8 @@ class FaceRecognitionEngine(
     }
 
     fun shutdown() {
-        tts?.stop()
-        tts?.shutdown()
+        try { tts?.stop() } catch (e: Exception) {}
+        try { tts?.shutdown() } catch (e: Exception) {}
         tflite?.close()
         faceDetector.close()
     }

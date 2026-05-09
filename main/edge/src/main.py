@@ -25,6 +25,21 @@ try:
 except ImportError:
     RGBLED = Button = None
 
+# ── GPIO pin map ────────────────────────────────────────────────────────────
+# DO NOT use PWM pins 12, 13, 18, 19 — reserved for audio output (PCM/PWM).
+# Pin 17 = RGB LED red channel
+# Pin 27 = RGB LED green channel
+# Pin 22 = RGB LED blue channel
+# Pin 23 = Volume Up button
+# Pin 24 = Volume Down button
+# Pin 25 = Pairing / Reset button  (press to re-enter QR pairing mode)
+PIN_LED_R   = 17
+PIN_LED_G   = 27
+PIN_LED_B   = 22
+PIN_VOL_UP  = 23
+PIN_VOL_DN  = 24
+PIN_PAIR    = 25  # non-PWM safe
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -112,14 +127,18 @@ class BLEServerProcess:
         self.paired_macs = load_paired_macs()
 
         if RGBLED and Button:
-            self.led = RGBLED(red=17, green=27, blue=22)
-            self.vol_up   = Button(23)
-            self.vol_dn   = Button(24)
-            self.vol_up.when_pressed = self.increase_volume
-            self.vol_dn.when_pressed = self.decrease_volume
+            self.led      = RGBLED(red=PIN_LED_R, green=PIN_LED_G, blue=PIN_LED_B)
+            self.vol_up   = Button(PIN_VOL_UP)
+            self.vol_dn   = Button(PIN_VOL_DN)
+            self.pair_btn = Button(PIN_PAIR)
+            self.vol_up.when_pressed   = self.increase_volume
+            self.vol_dn.when_pressed   = self.decrease_volume
+            self.pair_btn.when_pressed = self._trigger_repairing
             self.led.color = (1, 1, 0)   # Yellow: booting
         else:
             self.led = None
+
+        self._pairing_active = False
 
     # ── LED helpers ───────────────────────────────────────────────────────────
     def _led(self, color):
@@ -141,6 +160,38 @@ class BLEServerProcess:
     def decrease_volume(self):
         s = get_settings()
         self.set_volume(max(0, s["volume"] - 10))
+
+    # ── Pairing reset button ──────────────────────────────────────────────────
+    def _trigger_repairing(self):
+        """Called when the physical pairing button (pin 25) is pressed.
+        Runs qr_pairing.run_pairing(reset=True) in a background thread.
+        The LED goes purple while waiting; the main BLE loop keeps running.
+        """
+        if self._pairing_active:
+            log.info("Pairing already in progress — button press ignored")
+            return
+        import threading
+        from qr_pairing import run_pairing
+        self._pairing_active = True
+        log.info("Pairing button pressed — entering QR scan mode (reset=True)")
+        self._led((1, 0, 1))  # Purple: pairing mode
+
+        def _pair_thread():
+            try:
+                ok = run_pairing(reset=True)
+                if ok:
+                    log.info("Re-pairing successful via button press")
+                else:
+                    log.warning("Re-pairing timed out or failed via button press")
+            finally:
+                self._pairing_active = False
+                # Restore LED to reflect current connection state
+                if self.client_connected_val.value:
+                    self._led((0, 0, 1))  # Blue: connected
+                else:
+                    self._led((0, 1, 0))  # Green: standalone
+
+        threading.Thread(target=_pair_thread, daemon=True).start()
 
     def set_volume(self, vol: int):
         update_settings({"volume": vol})

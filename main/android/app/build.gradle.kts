@@ -39,7 +39,7 @@ android {
         compose = true
     }
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        jniLibs { useLegacyPackaging = true }
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
 }
@@ -76,22 +76,20 @@ dependencies {
     // ── BLE ───────────────────────────────────────────────────────────────────
     implementation(libs.kable)
 
-    // ── Camera / QR scanning ─────────────────────────────────────────────────
+    // ── Camera / QR ──────────────────────────────────────────────────────────
     implementation(libs.camera.core)
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
     implementation(libs.mlkit.barcode.scanning)
 
+    // QR code generation (Pi scans QR shown on phone)
+    implementation("com.google.zxing:core:3.5.3")
+
     // ── ML / Face ────────────────────────────────────────────────────────────
     implementation(libs.mlkit.face.detection)
-    implementation(libs.tflite) {
-        exclude(group = "org.tensorflow", module = "tensorflow-lite-api")
-    }
-    implementation(libs.tflite.support) {
-        exclude(group = "org.tensorflow", module = "tensorflow-lite-api")
-        exclude(group = "org.tensorflow", module = "tensorflow-lite-support-api")
-    }
+    implementation(libs.tflite)
+    implementation(libs.tflite.support)
 
     // ── Tests ─────────────────────────────────────────────────────────────────
     testImplementation(libs.junit)

@@ -1,6 +1,8 @@
 package com.platinumoon.echovision.ui.settings
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -24,8 +26,9 @@ private val LANGUAGES = listOf(
     "hi" to "हिन्दी (Hindi)",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
     val prefs   = remember { PreferencesManager.getInstance(context) }
@@ -44,7 +47,7 @@ fun SettingsScreen() {
     var langExpanded    by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 42.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         Text("Settings", fontSize = 22.sp, color = MaterialTheme.colorScheme.primary,
@@ -164,6 +167,7 @@ fun SettingsScreen() {
                     onClick = {
                         PiConnectionManager.forgetDevice()
                         showForgetDlg = false
+                        onForgetDevice()
                     },
                     modifier = Modifier.semantics { contentDescription = "Confirm forget device" }
                 ) { Text("Forget", color = MaterialTheme.colorScheme.error) }
