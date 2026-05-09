@@ -19,7 +19,7 @@ sudo apt-get install -y --no-install-recommends \
     libdbus-1-dev libglib2.0-dev pkg-config \
     espeak-ng espeak-ng-data \
     git curl wget net-tools wpasupplicant \
-    libzbar0 python3-pyzbar \
+    libzbar0 \
     libcamera-dev python3-picamera2 \
     openssl
 
