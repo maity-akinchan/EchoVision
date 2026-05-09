@@ -16,6 +16,7 @@ sudo apt-get install -y --no-install-recommends \
     pipewire pipewire-audio-client-libraries wireplumber \
     bluez bluez-tools \
     python3-dbus python3-gi gir1.2-glib-2.0 \
+    libdbus-1-dev libglib2.0-dev pkg-config \
     espeak-ng espeak-ng-data \
     git curl wget net-tools wpasupplicant \
     qrencode libzbar0 \
@@ -56,7 +57,8 @@ fi
 
 # shellcheck source=/dev/null
 source "$HOME/miniconda3/bin/activate"
-conda env create -f "${SCRIPT_DIR}/../edge/environment.yaml" --force
+conda env remove -n echovision -y 2>/dev/null || true
+conda env create -f "${SCRIPT_DIR}/../edge/environment.yaml"
 conda activate echovision
 
 # ── 4. Download models ────────────────────────────────────────────────────────
