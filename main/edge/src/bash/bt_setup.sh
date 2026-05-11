@@ -23,9 +23,12 @@ bluetoothctl <<'BT_EOF'
 power on
 discoverable yes
 pairable yes
-agent NoInputNoOutput
-default-agent
 BT_EOF
+
+# The bluetoothctl agent dies when the script exits, which causes pairing to be rejected!
+# Instead, we run the persistent bt-agent (from bluez-tools) in the background.
+pkill -f bt-agent 2>/dev/null || true
+bt-agent -c NoInputNoOutput &
 
 log "Bluetooth configured: powered on, discoverable, agent=NoInputNoOutput"
 
