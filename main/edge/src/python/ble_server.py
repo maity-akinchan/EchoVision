@@ -42,6 +42,12 @@ class BLEServer:
         self.pf = os.path.join(a.config, "paired_devices.json")
         self.connected = False
         self.server = None
+        # Ensure pipes exist (mkfifo) if running standalone
+        for p in (a.commands, a.tts):
+            if not os.path.exists(p):
+                try: os.mkfifo(p)
+                except FileExistsError: pass
+
         # Pipe write ends (open with r+ to avoid blocking if no reader is ready yet)
         # This prevents the script from hanging if inference.py isn't running.
         self._cmd_w  = open(a.commands,  "r+", buffering=1)

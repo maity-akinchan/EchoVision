@@ -53,6 +53,12 @@ class InferenceEngine:
         self.deep_sleep = False
         self.android_connected = False
         self._setup_gpio()
+        # Ensure pipes exist (mkfifo) if running standalone
+        for p in (a.detections, a.tts, a.commands):
+            if not os.path.exists(p):
+                try: os.mkfifo(p)
+                except FileExistsError: pass
+
         # Pipes — keep write-end of detections open so BLE reader never gets EOF
         self._det_w = open(a.detections, "w", buffering=1)
         self._tts_w = open(a.tts, "w", buffering=1)
