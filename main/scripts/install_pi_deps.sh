@@ -149,7 +149,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 ok "uv $(uv --version)"
 
 # Packages to verify inside venv
-VERIFY_PKGS=(tflite_runtime cv2 bless bleak cryptography)
+VERIFY_PKGS=(ai_edge_litert cv2 bless bleak cryptography)
 
 VENV_OK=true
 [ ! -f "$VENV_DIR/bin/python3" ] && VENV_OK=false
@@ -178,10 +178,10 @@ else
     echo ""
     echo "  Installing pip packages (all pre-built wheels or pure Python):"
 
-    # tflite-runtime: Google publishes aarch64 wheel — NO compilation
-    echo "  → tflite-runtime (Google aarch64 wheel)"
+    # ai-edge-litert (LiteRT): Google's successor to tflite-runtime. Has native Python 3.13 wheels.
+    echo "  → ai-edge-litert (Google aarch64 wheel)"
     uv pip install --python "$VENV_DIR/bin/python3" \
-        "tflite-runtime==2.14.0"
+        "ai-edge-litert"
 
     # OpenCV headless: manylinux aarch64 wheel — NO compilation
     echo "  → opencv-python-headless (manylinux aarch64 wheel)"

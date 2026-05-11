@@ -3,7 +3,7 @@ EchoVision — inference.py
 Camera + tflite inference loop. Communicates via named pipes only.
 
 Deps (ALL zero compilation):
-  tflite-runtime       — Google pre-built aarch64 wheel
+  ai-edge-litert       — Google pre-built aarch64 wheel (replaces tflite-runtime)
   opencv-python-headless — manylinux aarch64 wheel
   numpy                — manylinux aarch64 wheel
   python3-gpiozero     — APT system package (apt: zero compilation)
@@ -11,7 +11,7 @@ Deps (ALL zero compilation):
 """
 import argparse, cv2, gc, json, logging, os, select, time
 import numpy as np
-from tflite_runtime.interpreter import Interpreter
+from ai_edge_litert.interpreter import Interpreter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [inference] %(message)s")
 log = logging.getLogger("inference")

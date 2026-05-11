@@ -8,7 +8,7 @@
 # NOTHING here requires gcc/make on the Pi.
 
 # ── ML / CV (Google + manylinux pre-built aarch64 wheels) ────────────────────
-tflite-runtime==2.14.0
+ai-edge-litert
 opencv-python-headless==4.9.0.80
 
 # ── BLE GATT server (pure Python — zero C code) ───────────────────────────────
