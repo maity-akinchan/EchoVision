@@ -186,7 +186,7 @@ else
     # OpenCV headless: manylinux aarch64 wheel — NO compilation
     echo "  → opencv-python-headless (manylinux aarch64 wheel)"
     uv pip install --python "$VENV_DIR/bin/python3" \
-        "opencv-python-headless==4.9.0.80"
+        "opencv-python-headless"
 
     # BLE stack: pure Python — NO compilation
     echo "  → bleak + bless (pure Python BLE)"
@@ -198,8 +198,8 @@ else
     echo "  → gpiozero, cryptography, Pillow"
     uv pip install --python "$VENV_DIR/bin/python3" \
         "gpiozero==2.0.1" \
-        "cryptography==42.0.5" \
-        "Pillow==10.3.0"
+        "cryptography" \
+        "Pillow"
 
     # pyzbar: pure Python (ctypes → system libzbar0) — NO compilation
     echo "  → pyzbar (pure Python, uses system libzbar0)"

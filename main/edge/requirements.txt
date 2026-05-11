@@ -9,7 +9,7 @@
 
 # ── ML / CV (Google + manylinux pre-built aarch64 wheels) ────────────────────
 ai-edge-litert
-opencv-python-headless==4.9.0.80
+opencv-python-headless
 
 # ── BLE GATT server (pure Python — zero C code) ───────────────────────────────
 # bleak pinned: bless 0.2.2 uses bleak internals removed in 0.21+
@@ -19,8 +19,8 @@ bless==0.2.2
 # ── GPIO + Security + Imaging ────────────────────────────────────────────────
 # Pillow is a many-linux aarch64 wheel. gpiozero is pure Python.
 gpiozero==2.0.1
-Pillow==10.3.0
-cryptography==42.0.5
+Pillow
+cryptography
 
 # ── QR decode (pure Python ctypes → system libzbar0) ─────────────────────────
 # Only installed via pip if python3-pyzbar is not available in apt (bookworm)
