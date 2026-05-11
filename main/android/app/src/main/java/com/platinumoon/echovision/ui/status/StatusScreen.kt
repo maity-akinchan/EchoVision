@@ -47,6 +47,7 @@ fun StatusScreen() {
 
     var showRegisterDialog by remember { mutableStateOf(false) }
     var newFaceName        by remember { mutableStateOf("") }
+    var snackbarMessage    by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp, 42.dp),
@@ -111,7 +112,7 @@ fun StatusScreen() {
 
         Spacer(Modifier.weight(1f))
 
-        // ── Calibration actions ────────────────────────────────────────────
+        // ── Device Actions ────────────────────────────────────────────────
         Text("Device Actions", fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -125,13 +126,47 @@ fun StatusScreen() {
             ) { Text("Reset Motion", fontSize = 12.sp) }
         }
 
+        // Feature 4: OCR button
+        OutlinedButton(
+            onClick = {
+                PiConnectionManager.sendCommand("""{"action":"capture_ocr_frame"}""")
+                snackbarMessage = "OCR capture requested — waiting for frame…"
+            },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Request OCR text scan from Pi camera" }
+        ) {
+            Icon(Icons.Filled.TextFields, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("OCR / Read Text")
+        }
+
+        // Feature 2: Face registration with null check
         Button(
-            onClick = { showRegisterDialog = true },
+            onClick = {
+                if (PiConnectionManager.faceEngine?.lastUnrecognizedEmbedding != null) {
+                    showRegisterDialog = true
+                } else {
+                    snackbarMessage = "No unrecognized face in memory yet"
+                }
+            },
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Register the last unrecognized face with a name" }
         ) {
             Icon(Icons.Filled.PersonAdd, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("Register Last Unrecognized Face")
+        }
+
+        // Snackbar for feedback
+        if (snackbarMessage != null) {
+            Snackbar(
+                modifier = Modifier.padding(4.dp),
+                action = {
+                    TextButton(onClick = { snackbarMessage = null }) { Text("OK") }
+                }
+            ) { Text(snackbarMessage!!) }
+            LaunchedEffect(snackbarMessage) {
+                kotlinx.coroutines.delay(3000)
+                snackbarMessage = null
+            }
         }
 
         if (showRegisterDialog) {
@@ -154,7 +189,10 @@ fun StatusScreen() {
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            PiConnectionManager.faceEngine?.registerLastFace(newFaceName)
+                            if (newFaceName.isNotBlank()) {
+                                val success = PiConnectionManager.faceEngine?.registerLastFace(newFaceName.trim()) ?: false
+                                snackbarMessage = if (success) "\"${newFaceName.trim()}\" registered" else "Registration failed"
+                            }
                             showRegisterDialog = false
                             newFaceName = ""
                         },
@@ -180,7 +218,11 @@ private fun parseDetections(json: String): List<String> {
             val prox    = d.optString("proximity", "nearby")
             val dir     = d.optString("direction", "ahead")
             val conf    = (d.optDouble("confidence", 0.0) * 100).toInt()
-            "$label detected $prox, to the $dir ($conf%)"
+            // Feature 4: Enrich traffic light with color info
+            val extra = if (label == "Traffic light" && d.has("traffic_light_color")) {
+                " — ${d.optString("traffic_light_color")}"
+            } else ""
+            "$label detected $prox, to the $dir ($conf%)$extra"
         }
     } catch (e: Exception) { listOf("Could not parse detection data") }
 }

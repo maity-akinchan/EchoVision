@@ -9,7 +9,7 @@ Deps (ALL zero compilation):
   python3-gpiozero     — APT system package (apt: zero compilation)
   python3-lgpio        — APT system package (backend for gpiozero)
 """
-import argparse, cv2, gc, json, logging, os, select, time
+import argparse, base64, cv2, gc, json, logging, os, select, time
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
 
@@ -22,8 +22,12 @@ PIN_VOL_UP, PIN_VOL_DN, PIN_PAIR = 23, 24, 25
 DEFAULT = dict(
     inference_model="yolox", inference_delay=0.05, volume=50,
     inference_running=True, silence_timer_duration=5.0,
-    language="en", deep_sleep_threshold=30.0,
+    language="en", deep_sleep_threshold=30.0, live_stream=False,
 )
+
+# High-priority COCO classes that bypass silence timer
+# traffic light = 9, stop sign = 11  (0-indexed COCO)
+HIGH_PRIORITY_LABELS = {"traffic light", "stop sign"}
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -42,6 +46,7 @@ class InferenceEngine:
         self.input_details = []
         self.output_details = []
         self.labels = []
+        self.model_name = self.settings.get("inference_model", "yolox")
         self._load_model()
         self.cap = cv2.VideoCapture(0)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -52,6 +57,15 @@ class InferenceEngine:
         self.last_motion = time.time()
         self.deep_sleep = False
         self.android_connected = False
+        # BUG 1 FIX: Track whether we've ever announced since startup.
+        # Always announce the very first detection regardless of motion gate.
+        self._first_detection_announced = False
+        # BUG 1 FIX: Periodic forced check counter — bypass motion gate every
+        # N seconds to catch static scenes (e.g., person standing still).
+        self._last_forced_check = time.time()
+        self._forced_check_interval = 10.0  # seconds
+        # Live stream: last frame send time (for ~2 fps cap)
+        self._last_stream_frame = 0.0
         self._setup_gpio()
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.detections, a.tts, a.commands):
@@ -78,8 +92,11 @@ class InferenceEngine:
 
     def _save(self, patch):
         s = self._load(); s.update(patch)
-        with open(self.sf, "w") as f:
-            json.dump(s, f, indent=2)
+        try:
+            with open(self.sf, "w") as f:
+                json.dump(s, f, indent=2)
+        except Exception as e:
+            log.warning(f"Settings save failed: {e}")
         self.settings = s
 
     def _check_settings(self):
@@ -124,14 +141,25 @@ class InferenceEngine:
     # ── Model ──────────────────────────────────────────────────────────────────
     def _load_model(self):
         name = self.settings.get("inference_model", "yolox")
+        self.model_name = name
+        # Anchor path resolution to THIS file's directory so it works regardless
+        # of the working directory when main.lua spawns inference.py.
         base = os.path.dirname(os.path.abspath(__file__))
-        mp = os.path.join(base, "../../models", name, f"{name}.tflite")
-        lp = os.path.join(base, "../../models", name, "labels.txt")
+        # The tflite filename matches the directory name for yolox and rf_detr,
+        # but for mobilenet_v3_large the dir is "mobilenet_v3_large-tflite-float"
+        model_dir_map = {
+            "yolox": "yolox",
+            "mobilenet_v3_large": "mobilenet_v3_large-tflite-float",
+            "rf_detr": "rf_detr-tflite-float",
+        }
+        dir_name = model_dir_map.get(name, name)
+        mp = os.path.join(base, "../../models", dir_name, f"{name}.tflite")
+        lp = os.path.join(base, "../../models", dir_name, "labels.txt")
         try:
             with open(lp) as f:
                 self.labels = [l.strip() for l in f if l.strip()]
         except Exception:
-            self.labels = [str(i) for i in range(100)]
+            self.labels = [str(i) for i in range(1001)]
         try:
             if self.interpreter:
                 del self.interpreter; gc.collect()
@@ -139,7 +167,7 @@ class InferenceEngine:
             self.interpreter.allocate_tensors()
             self.input_details  = self.interpreter.get_input_details()
             self.output_details = self.interpreter.get_output_details()
-            log.info(f"Model loaded: {name}")
+            log.info(f"Model loaded: {name} ({mp})")
         except Exception as e:
             log.error(f"Model load failed: {e}")
             self.interpreter = None
@@ -162,10 +190,31 @@ class InferenceEngine:
                         self._save({"language": cmd.get("language", "en")})
                     elif action == "set_connected":
                         self.android_connected = cmd.get("connected", False)
+                    elif action == "capture_ocr_frame":
+                        self._capture_ocr_frame()
                 except Exception:
                     pass
         except Exception:
             pass
+
+    # ── OCR frame capture (on-demand, sent to Android for ML Kit processing) ──
+    def _capture_ocr_frame(self):
+        """Capture a high-res frame and save for P2P transfer to Android."""
+        try:
+            ret, frame = self.cap.read()
+            if not ret:
+                log.warning("OCR capture failed: no frame")
+                return
+            ocr_dir = "/tmp/echovision"
+            os.makedirs(ocr_dir, exist_ok=True)
+            path = os.path.join(ocr_dir, "ocr_frame.jpg")
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            # Write path file for p2p_bridge to pick up
+            with open("/tmp/.ev_crop_path", "w") as f:
+                f.write(path)
+            log.info(f"OCR frame saved: {path}")
+        except Exception as e:
+            log.error(f"OCR capture error: {e}")
 
     # ── Motion ─────────────────────────────────────────────────────────────────
     def _motion(self, frame):
@@ -212,33 +261,200 @@ class InferenceEngine:
                             box=[round(ymin,3), round(xmin,3), round(ymax,3), round(xmax,3)]))
         return out
 
+    # ── MobileNetV3 classifier post-process ────────────────────────────────────
+    def _postprocess_classifier(self, logits):
+        """MobileNetV3 outputs [1,1000] float logits → top-3 pseudo-detections."""
+        probs = logits[0]
+        # Softmax
+        exp_p = np.exp(probs - np.max(probs))
+        probs = exp_p / exp_p.sum()
+        top_idx = np.argsort(probs)[-3:][::-1]
+        out = []
+        for idx in top_idx:
+            conf = float(probs[idx])
+            if conf < 0.05:
+                continue
+            label = self.labels[idx] if idx < len(self.labels) else f"class_{idx}"
+            out.append(dict(
+                label=label, direction="center", proximity="unknown",
+                confidence=round(conf, 3)
+            ))
+        return out
+
+    # ── RF-DETR post-process ───────────────────────────────────────────────────
+    def _postprocess_rfdetr(self, boxes_r, logits_r, classes_r):
+        """RF-DETR outputs: boxes [1,300,4], logits [1,300], classes [1,300]."""
+        boxes = boxes_r[0]   # float32 [300, 4]
+        scores = logits_r[0] # float32 [300]
+        cls = classes_r[0]   # int32   [300]
+        out = []
+        for i in range(len(scores)):
+            sc = float(scores[i])
+            if sc < 0.45:
+                continue
+            cid = int(cls[i])
+            label = self.labels[cid] if cid < len(self.labels) else "unknown"
+            cx, cy, w, h = boxes[i]
+            xmin = max(0.0, (cx - w/2) / 560.0)
+            xmax = min(1.0, (cx + w/2) / 560.0)
+            ymin = max(0.0, (cy - h/2) / 560.0)
+            ymax = min(1.0, (cy + h/2) / 560.0)
+            if xmax <= xmin or ymax <= ymin:
+                continue
+            bh = ymax - ymin
+            cx_n = xmin + (xmax - xmin) / 2
+            dir_ = "left" if cx_n < 0.33 else ("right" if cx_n > 0.67 else "center")
+            prox = "very close" if bh > 0.5 else ("close" if bh > 0.3 else ("near" if bh > 0.15 else "far"))
+            out.append(dict(label=label, direction=dir_, proximity=prox,
+                            confidence=round(sc, 3),
+                            box=[round(ymin,3), round(xmin,3), round(ymax,3), round(xmax,3)]))
+        return out
+
+    # ── Traffic light color heuristic ──────────────────────────────────────────
+    @staticmethod
+    def _guess_traffic_light_color(frame, box):
+        """Crop traffic light bbox and guess dominant light color (red/green/yellow)."""
+        try:
+            h_f, w_f = frame.shape[:2]
+            ymin, xmin, ymax, xmax = box
+            y1 = int(ymin * h_f); y2 = int(ymax * h_f)
+            x1 = int(xmin * w_f); x2 = int(xmax * w_f)
+            crop = frame[y1:y2, x1:x2]
+            if crop.size == 0:
+                return ""
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            # Sample brightest region
+            v_channel = hsv[:, :, 2]
+            bright_mask = v_channel > 150
+            if bright_mask.sum() < 10:
+                return ""
+            h_vals = hsv[:, :, 0][bright_mask]
+            median_h = float(np.median(h_vals))
+            if median_h < 15 or median_h > 165:
+                return "red"
+            elif 15 <= median_h < 40:
+                return "yellow"
+            elif 40 <= median_h < 90:
+                return "green"
+        except Exception:
+            pass
+        return ""
+
     # ── Announce ───────────────────────────────────────────────────────────────
-    def _announce(self, dets):
+    def _announce(self, dets, frame=None):
         now = time.time()
-        if now - self.last_announce < self.settings.get("silence_timer_duration", 5.0):
+
+        # BUG 1 FIX: Check for high-priority detections that bypass silence timer
+        high_priority = [d for d in dets if d["label"] in HIGH_PRIORITY_LABELS]
+
+        # BUG 1 FIX: Always announce first detection after startup
+        is_first = not self._first_detection_announced
+        is_high_priority = len(high_priority) > 0
+        timer_expired = (now - self.last_announce) >= self.settings.get("silence_timer_duration", 5.0)
+
+        if not (is_first or is_high_priority or timer_expired):
             return
+
         self.last_announce = now
+        self._first_detection_announced = True
+
+        # Enrich traffic light detections with color
+        if frame is not None:
+            for d in dets:
+                if d["label"] == "traffic light" and "box" in d:
+                    color = self._guess_traffic_light_color(frame, d["box"])
+                    if color:
+                        d["traffic_light_color"] = color
+
         # Send detections to BLE server regardless of connection state
         try:
             self._det_w.write(json.dumps({"type": "environment", "detections": dets}) + "\n")
             self._det_w.flush()
         except Exception as e:
             log.warning(f"det pipe write: {e}")
+
+        # Save person crop for P2P face recognition transfer
+        if frame is not None:
+            persons = [d for d in dets if d["label"] == "person" and "box" in d]
+            if persons:
+                self._save_person_crop(frame, persons[0])
+
         # Standalone TTS only when Android is NOT connected
         if not self.android_connected:
-            persons = [d for d in dets if d["label"] == "person"]
-            if persons:
-                best = max(persons, key=lambda d: d["confidence"])
-                self._tts(f"Person detected {best['proximity']} to the {best['direction']}")
-            elif dets:
-                top = max(dets, key=lambda d: d["confidence"])
-                self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
+            # High-priority announcements first
+            for d in high_priority:
+                if d["label"] == "traffic light":
+                    color = d.get("traffic_light_color", "")
+                    color_str = f" — {color}" if color else ""
+                    self._tts(f"Traffic light ahead{color_str}")
+                elif d["label"] == "stop sign":
+                    self._tts(f"Stop sign to the {d['direction']}")
+
+            # Normal announcements (skip if we already announced high-priority)
+            if not high_priority:
+                persons = [d for d in dets if d["label"] == "person"]
+                if persons:
+                    best = max(persons, key=lambda d: d["confidence"])
+                    self._tts(f"Person detected {best['proximity']} to the {best['direction']}")
+                elif dets:
+                    top = max(dets, key=lambda d: d["confidence"])
+                    self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
+
+    def _save_person_crop(self, frame, det):
+        """Save a crop of the detected person for P2P transfer to Android."""
+        try:
+            h_f, w_f = frame.shape[:2]
+            box = det["box"]
+            y1, x1, y2, x2 = int(box[0]*h_f), int(box[1]*w_f), int(box[2]*h_f), int(box[3]*w_f)
+            crop = frame[max(0,y1):y2, max(0,x1):x2]
+            if crop.size == 0:
+                return
+            crop_dir = "/tmp/echovision"
+            os.makedirs(crop_dir, exist_ok=True)
+            path = os.path.join(crop_dir, "person_crop.jpg")
+            cv2.imwrite(path, crop, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            with open("/tmp/.ev_crop_path", "w") as f:
+                f.write(path)
+        except Exception as e:
+            log.debug(f"Crop save error: {e}")
 
     def _tts(self, text):
         try:
             self._tts_w.write(text + "\n"); self._tts_w.flush()
         except Exception:
             pass
+
+    # ── Live Stream ────────────────────────────────────────────────────────────
+    def _handle_live_stream(self):
+        """BUG 2 FIX: When live_stream is True, capture frames and send as
+        chunked JPEG over the detections pipe for BLE forwarding to Android.
+        Target: ~2 fps (BLE bandwidth constraint, not CPU)."""
+        now = time.time()
+        if now - self._last_stream_frame < 0.5:  # 2 fps cap
+            time.sleep(0.05)
+            return
+
+        ret, frame = self.cap.read()
+        if not ret:
+            time.sleep(0.5)
+            return
+
+        self._last_stream_frame = now
+        # Encode as low-quality JPEG to fit BLE bandwidth
+        _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 20])
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+        # Split into 400-byte chunks for BLE MTU
+        chunk_size = 400
+        total = (len(b64) + chunk_size - 1) // chunk_size
+        for idx in range(total):
+            chunk = b64[idx * chunk_size : (idx + 1) * chunk_size]
+            msg = json.dumps({"type": "stream_chunk", "idx": idx, "total": total, "data": chunk})
+            try:
+                self._det_w.write(msg + "\n")
+                self._det_w.flush()
+            except Exception as e:
+                log.warning(f"Stream chunk write error: {e}")
+                return
 
     # ── Main loop ──────────────────────────────────────────────────────────────
     def run(self):
@@ -251,8 +467,15 @@ class InferenceEngine:
 
     def _step(self):
         self._check_settings(); self._drain_cmds()
+
+        # BUG 2 FIX: Handle live stream mode
+        if self.settings.get("live_stream", False):
+            self._handle_live_stream()
+            return
+
         if not self.settings.get("inference_running", True) or not self.interpreter:
             time.sleep(0.5); return
+
         idle = time.time() - self.last_motion
         if idle > self.settings.get("deep_sleep_threshold", 30.0):
             if not self.deep_sleep:
@@ -262,10 +485,30 @@ class InferenceEngine:
             ret, frame = self.cap.read()
             if ret: self._motion(frame)
             return
+
         delay = self.settings.get("inference_delay", 0.05)
         ret, frame = self.cap.read()
         if not ret: time.sleep(1.0); return
-        if not self._motion(frame): time.sleep(delay); return
+
+        motion_detected = self._motion(frame)
+        # BUG 1 FIX: Bypass motion gate for first detection and periodic forced checks
+        now = time.time()
+        force_check = (now - self._last_forced_check) >= self._forced_check_interval
+        if not motion_detected and self._first_detection_announced and not force_check:
+            time.sleep(delay)
+            return
+        if force_check:
+            self._last_forced_check = now
+
+        # Dispatch to the correct model postprocessor
+        if self.model_name.startswith("mobilenet"):
+            self._run_classifier(frame, delay)
+        elif self.model_name == "rf_detr":
+            self._run_rfdetr(frame, delay)
+        else:
+            self._run_yolox(frame, delay)
+
+    def _run_yolox(self, frame, delay):
         inp = np.expand_dims(cv2.cvtColor(cv2.resize(frame, (640, 640)), cv2.COLOR_BGR2RGB), 0)
         self.interpreter.set_tensor(self.input_details[0]["index"], inp)
         self.interpreter.invoke()
@@ -276,7 +519,37 @@ class InferenceEngine:
         )
         if dets:
             log.info(f"Detections: {[d['label'] for d in dets]}")
+            self._announce(dets, frame)
+        time.sleep(delay)
+
+    def _run_classifier(self, frame, delay):
+        """Run MobileNetV3 classifier — 224×224 float input, [1,1000] output."""
+        resized = cv2.resize(frame, (224, 224))
+        inp = np.expand_dims(resized.astype(np.float32) / 255.0, 0)
+        self.interpreter.set_tensor(self.input_details[0]["index"], inp)
+        self.interpreter.invoke()
+        dets = self._postprocess_classifier(
+            self.interpreter.get_tensor(self.output_details[0]["index"])
+        )
+        if dets:
+            log.info(f"Classifications: {[d['label'] for d in dets]}")
             self._announce(dets)
+        time.sleep(delay)
+
+    def _run_rfdetr(self, frame, delay):
+        """Run RF-DETR detector — 560×560 float input, 3 outputs."""
+        resized = cv2.resize(frame, (560, 560))
+        inp = np.expand_dims(resized.astype(np.float32) / 255.0, 0)
+        self.interpreter.set_tensor(self.input_details[0]["index"], inp)
+        self.interpreter.invoke()
+        dets = self._postprocess_rfdetr(
+            self.interpreter.get_tensor(self.output_details[0]["index"]),
+            self.interpreter.get_tensor(self.output_details[1]["index"]),
+            self.interpreter.get_tensor(self.output_details[2]["index"]),
+        )
+        if dets:
+            log.info(f"RF-DETR detections: {[d['label'] for d in dets]}")
+            self._announce(dets, frame)
         time.sleep(delay)
 
 

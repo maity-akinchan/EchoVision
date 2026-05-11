@@ -17,6 +17,7 @@ import com.platinumoon.echovision.ui.settings.SettingsScreen
 import com.platinumoon.echovision.ui.livestream.LiveStreamScreen
 import com.platinumoon.echovision.ui.status.StatusScreen
 import com.platinumoon.echovision.ui.setup.PairingScreen
+import com.platinumoon.echovision.ui.faces.FacesScreen
 
 private data class NavItem(
     val route: String,
@@ -28,6 +29,7 @@ private data class NavItem(
 private val NAV_ITEMS = listOf(
     NavItem("Status",   "Status",   Icons.Filled.Visibility,  "Navigate to Status screen"),
     NavItem("Logs",     "Logs",     Icons.Filled.List,        "Navigate to Logs screen"),
+    NavItem("Faces",    "Faces",    Icons.Filled.Face,        "Navigate to Faces screen"),
     NavItem("Settings", "Settings", Icons.Filled.Settings,    "Navigate to Settings screen"),
     NavItem("Live",     "Live",     Icons.Filled.Sensors,     "Navigate to Live Stream screen"),
 )
@@ -103,6 +105,7 @@ fun MainApp() {
                 })
             }
             composable("Live")     { LiveStreamScreen() }
+            composable("Faces")    { FacesScreen() }
             composable("Pairing")  {
                 PairingScreen(onPaired = {
                     navController.navigate("Status") {

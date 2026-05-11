@@ -19,6 +19,15 @@ object PreferenceKeys {
     val TTS_PITCH        = floatPreferencesKey("tts_pitch")
     val SYNC_ON_CHARGING = booleanPreferencesKey("sync_on_charging")
     val PAIRED_DEVICE_ID = stringPreferencesKey("paired_device_id")
+    // BUG 3 FIX: New keys for settings that were previously not persisted
+    val VOLUME           = intPreferencesKey("volume")               // 0–100
+    val INFERENCE_DELAY  = floatPreferencesKey("inference_delay")    // 0.01–2.0
+    // Feature 1: Model selection
+    val INFERENCE_MODEL  = stringPreferencesKey("inference_model")   // "yolox" | "mobilenet_v3_large" | "rf_detr"
+    val EDGE_INFERENCE_ENABLED = booleanPreferencesKey("edge_inference_enabled")
+    // Feature 3: Gemini connected intelligence
+    val GEMINI_NLD_ENABLED    = booleanPreferencesKey("gemini_nld_enabled")
+    val GEMINI_IMAGE_ENABLED  = booleanPreferencesKey("gemini_image_enabled")
 }
 
 class PreferencesManager(private val context: Context) {
@@ -48,6 +57,15 @@ class PreferencesManager(private val context: Context) {
     val ttsPitch: Flow<Float>      = observe(PreferenceKeys.TTS_PITCH, 1.0f)
     val syncOnCharging: Flow<Boolean> = observe(PreferenceKeys.SYNC_ON_CHARGING, true)
     val pairedDeviceId: Flow<String>  = observe(PreferenceKeys.PAIRED_DEVICE_ID, "")
+    // BUG 3 FIX: Persistent flows for volume and inference delay
+    val volume: Flow<Int>           = observe(PreferenceKeys.VOLUME, 50)
+    val inferenceDelay: Flow<Float> = observe(PreferenceKeys.INFERENCE_DELAY, 0.05f)
+    // Feature 1
+    val inferenceModel: Flow<String>      = observe(PreferenceKeys.INFERENCE_MODEL, "yolox")
+    val edgeInferenceEnabled: Flow<Boolean> = observe(PreferenceKeys.EDGE_INFERENCE_ENABLED, true)
+    // Feature 3
+    val geminiNldEnabled: Flow<Boolean>   = observe(PreferenceKeys.GEMINI_NLD_ENABLED, false)
+    val geminiImageEnabled: Flow<Boolean> = observe(PreferenceKeys.GEMINI_IMAGE_ENABLED, false)
 
     suspend fun saveSecret(secret: String, deviceId: String) {
         ds.edit {
@@ -62,6 +80,20 @@ class PreferencesManager(private val context: Context) {
             it.remove(PreferenceKeys.DEVICE_SECRET)
             it.remove(PreferenceKeys.DEVICE_ID)
             it.remove(PreferenceKeys.PAIRED_DEVICE_ID)
+        }
+    }
+
+    /**
+     * BUG 3 FIX: Bulk update from Pi connect_ack settings payload.
+     * Syncs local preferences with what the Pi actually has configured.
+     */
+    suspend fun updateFromPiSettings(data: Map<String, Any?>) {
+        ds.edit { prefs ->
+            (data["volume"] as? Number)?.let { prefs[PreferenceKeys.VOLUME] = it.toInt() }
+            (data["inference_delay"] as? Number)?.let { prefs[PreferenceKeys.INFERENCE_DELAY] = it.toFloat() }
+            (data["inference_model"] as? String)?.let { prefs[PreferenceKeys.INFERENCE_MODEL] = it }
+            (data["language"] as? String)?.let { prefs[PreferenceKeys.LANGUAGE] = it }
+            (data["inference_running"] as? Boolean)?.let { prefs[PreferenceKeys.EDGE_INFERENCE_ENABLED] = it }
         }
     }
 

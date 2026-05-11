@@ -20,7 +20,7 @@ SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
 TX_UUID      = "0000ffe1-0000-1000-8000-00805f9b34fb"
 RX_UUID      = "0000ffe2-0000-1000-8000-00805f9b34fb"
 TRIGGER_UUID = "0000ffe3-0000-1000-8000-00805f9b34fb"
-EDGE_VERSION = "2.0.0"
+EDGE_VERSION = "2.1.0"
 BT_FORGET_TRIGGER = "/tmp/echovision/bt_forget.trigger"
 BT_RESET_TRIGGER  = "/tmp/echovision/bt_reset.trigger"
 
@@ -181,12 +181,14 @@ class BLEServer:
                             msg = json.loads(line)
                             if self.connected:
                                 self._notify(TX_UUID, json.dumps(msg))
-                                # Trigger for person detections
-                                dets = msg.get("detections", [])
-                                if any(d["label"] == "person" for d in dets):
-                                    self._notify(TRIGGER_UUID, "1")
-                                    asyncio.run_coroutine_threadsafe(
-                                        self._reset_trigger(), self._loop)
+                                # Trigger for person detections (only for environment msgs, not stream chunks)
+                                msg_type = msg.get("type", "")
+                                if msg_type == "environment":
+                                    dets = msg.get("detections", [])
+                                    if any(d.get("label") == "person" for d in dets):
+                                        self._notify(TRIGGER_UUID, "1")
+                                        asyncio.run_coroutine_threadsafe(
+                                            self._reset_trigger(), self._loop)
                         except Exception as e:
                             log.debug(f"Detection parse: {e}")
             except Exception as e:

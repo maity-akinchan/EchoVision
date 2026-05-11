@@ -9,10 +9,6 @@ This script is used to install all necessary system and Python dependencies on t
 -   Installs `python3-pip`, `opencv-python`, `espeak-ng`, and other system utilities.
 -   Installs Python libraries like `bless`, `numpy`, and `tflite_runtime`.
 
-### 2. `setup_p2p.sh`
-Configures the Wi-Fi Direct (P2P) interface on the Raspberry Pi.
--   Sets up `wpa_supplicant` configurations for P2P.
--   Ensures the interface is ready for the `p2p_bridge.py` script.
 
 ### 3. `generate_signing_key.sh`
 Generates the RSA key pair used for signing and verifying OTA update bundles.

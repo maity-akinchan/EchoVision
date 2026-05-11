@@ -26,6 +26,18 @@ private val LANGUAGES = listOf(
     "hi" to "हिन्दी (Hindi)",
 )
 
+private data class ModelOption(
+    val id: String,
+    val displayName: String,
+    val requiresAndroid: Boolean = false
+)
+
+private val MODEL_OPTIONS = listOf(
+    ModelOption("yolox", "YOLOX (Recommended)"),
+    ModelOption("mobilenet_v3_large", "MobileNetV3 (Light)"),
+    ModelOption("rf_detr", "RF-DETR (Accurate, Android only)", requiresAndroid = true),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
@@ -38,13 +50,23 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     val ttsRate      by prefs.ttsRate.collectAsState(initial = 1.0f)
     val ttsPitch     by prefs.ttsPitch.collectAsState(initial = 1.0f)
     val syncCharging by prefs.syncOnCharging.collectAsState(initial = true)
+    // BUG 3 FIX: Load volume and inferenceDelay from DataStore (not local state)
+    val volumePref        by prefs.volume.collectAsState(initial = 50)
+    val inferenceDelayPref by prefs.inferenceDelay.collectAsState(initial = 0.05f)
+    val edgeEnabled       by prefs.edgeInferenceEnabled.collectAsState(initial = true)
+    // Feature 1: Model selection
+    val inferenceModel    by prefs.inferenceModel.collectAsState(initial = "yolox")
+    // Feature 3: Gemini settings
+    val geminiNld         by prefs.geminiNldEnabled.collectAsState(initial = false)
+    val geminiImage       by prefs.geminiImageEnabled.collectAsState(initial = false)
+
+    // Standalone mode (from Pi connection)
+    val standaloneMode    by PiConnectionManager.standaloneMode.collectAsState()
 
     // ── Local UI state ─────────────────────────────────────────────────────
-    var volume          by remember { mutableStateOf(50f) }
-    var inferenceDelay  by remember { mutableStateOf(0.05f) }
-    var edgeEnabled     by remember { mutableStateOf(true) }
     var showForgetDlg   by remember { mutableStateOf(false) }
     var langExpanded    by remember { mutableStateOf(false) }
+    var modelExpanded   by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 42.dp).verticalScroll(rememberScrollState()),
@@ -60,28 +82,78 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             Switch(
                 checked = edgeEnabled,
                 onCheckedChange = {
-                    edgeEnabled = it
+                    scope.launch { prefs.set(PreferenceKeys.EDGE_INFERENCE_ENABLED, it) }
                     PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_running":$it}}""")
                 },
                 modifier = Modifier.semantics { contentDescription = if (edgeEnabled) "Edge inference enabled" else "Edge inference disabled" }
             )
         }
 
-        SettingSlider("Pi Audio Volume", volume.toInt().toString() + "%", volume, 0f..100f,
+        // BUG 3 FIX: Volume slider loads from DataStore and persists on change
+        SettingSlider("Pi Audio Volume", "${volumePref}%", volumePref.toFloat(), 0f..100f,
             onFinished = {
-                volume = it
-                PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"volume":${it.toInt()}}}""")
+                val vol = it.toInt()
+                scope.launch { prefs.set(PreferenceKeys.VOLUME, vol) }
+                PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"volume":$vol}}""")
             }
         )
 
-        SettingSlider("Inference Delay", String.format("%.2fs", inferenceDelay), inferenceDelay, 0.01f..2.0f,
+        // BUG 3 FIX: Inference delay slider loads from DataStore and persists on change
+        SettingSlider("Inference Delay", String.format("%.2fs", inferenceDelayPref), inferenceDelayPref, 0.01f..2.0f,
             onFinished = {
-                inferenceDelay = it
+                scope.launch { prefs.set(PreferenceKeys.INFERENCE_DELAY, it) }
                 PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_delay":$it}}""")
             }
         )
 
-        Divider()
+        HorizontalDivider()
+
+        // ── Feature 1: Inference Model ────────────────────────────────────
+        SectionLabel("Inference Model")
+        ExposedDropdownMenuBox(
+            expanded = modelExpanded,
+            onExpandedChange = { modelExpanded = it },
+            modifier = Modifier.semantics { contentDescription = "Inference model selector" }
+        ) {
+            OutlinedTextField(
+                value = MODEL_OPTIONS.firstOrNull { it.id == inferenceModel }?.displayName ?: "YOLOX (Recommended)",
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Active Model") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modelExpanded) },
+                modifier = Modifier.fillMaxWidth().menuAnchor()
+            )
+            ExposedDropdownMenu(expanded = modelExpanded, onDismissRequest = { modelExpanded = false }) {
+                MODEL_OPTIONS.forEach { option ->
+                    val enabled = !option.requiresAndroid || !standaloneMode
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(option.displayName)
+                                if (option.requiresAndroid) {
+                                    Text(
+                                        "Requires Android connection",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (standaloneMode) MaterialTheme.colorScheme.error else Color(0xFFFFC107)
+                                    )
+                                }
+                            }
+                        },
+                        onClick = {
+                            if (enabled) {
+                                modelExpanded = false
+                                scope.launch { prefs.set(PreferenceKeys.INFERENCE_MODEL, option.id) }
+                                PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_model":"${option.id}"}}""")
+                            }
+                        },
+                        enabled = enabled,
+                        modifier = Modifier.semantics { contentDescription = "Select ${option.displayName}" }
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider()
 
         // ── Language ───────────────────────────────────────────────────────
         SectionLabel("Language & TTS")
@@ -127,7 +199,37 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             }
         )
 
-        Divider()
+        HorizontalDivider()
+
+        // ── Feature 3: Connected Intelligence ─────────────────────────────
+        SectionLabel("Connected Intelligence")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Natural Language Descriptions", modifier = Modifier.semantics { contentDescription = "Toggle Gemini natural language descriptions" })
+                Text("Uses Gemini when online", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
+            Switch(
+                checked = geminiNld,
+                onCheckedChange = { scope.launch { prefs.set(PreferenceKeys.GEMINI_NLD_ENABLED, it) } },
+                modifier = Modifier.semantics { contentDescription = if (geminiNld) "NLD enabled" else "NLD disabled" }
+            )
+        }
+
+        if (geminiNld) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Include Camera Image", modifier = Modifier.semantics { contentDescription = "Toggle camera image inclusion in Gemini requests" })
+                    Text("Higher accuracy, uses more data", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                }
+                Switch(
+                    checked = geminiImage,
+                    onCheckedChange = { scope.launch { prefs.set(PreferenceKeys.GEMINI_IMAGE_ENABLED, it) } },
+                    modifier = Modifier.semantics { contentDescription = if (geminiImage) "Image included" else "Image not included" }
+                )
+            }
+        }
+
+        HorizontalDivider()
 
         // ── Sync ───────────────────────────────────────────────────────────
         SectionLabel("Data Sync")
@@ -140,7 +242,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             )
         }
 
-        Divider()
+        HorizontalDivider()
 
         // ── Device pairing ─────────────────────────────────────────────────
         SectionLabel("Device")
@@ -154,6 +256,9 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             Spacer(Modifier.width(8.dp))
             Text("Forget Device & Re-Pair")
         }
+
+        // Bottom spacer for scroll
+        Spacer(Modifier.height(24.dp))
     }
 
     if (showForgetDlg) {

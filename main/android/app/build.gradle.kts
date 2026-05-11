@@ -86,8 +86,9 @@ dependencies {
     // QR code generation (Pi scans QR shown on phone)
     implementation("com.google.zxing:core:3.5.3")
 
-    // ── ML / Face ────────────────────────────────────────────────────────────
+    // ── ML / Face / OCR ────────────────────────────────────────────────────
     implementation(libs.mlkit.face.detection)
+    implementation(libs.mlkit.text.recognition)
     implementation(libs.tflite)
     implementation(libs.tflite.support)
 

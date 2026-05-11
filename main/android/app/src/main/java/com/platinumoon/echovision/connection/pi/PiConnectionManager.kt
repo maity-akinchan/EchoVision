@@ -46,6 +46,8 @@ object PiConnectionManager {
     private val _edgeVersion      = MutableStateFlow("–")
     private val _standaloneMode   = MutableStateFlow(false)
     private val _lastHeartbeatMs  = MutableStateFlow(0L)
+    // BUG 2 FIX: Stream chunks for live stream frame reassembly
+    private val _streamChunks     = MutableStateFlow<List<String>>(emptyList())
 
     val logs:             StateFlow<List<String>>  = _logs
     val connectionStatus: StateFlow<String>        = _connectionStatus
@@ -53,6 +55,7 @@ object PiConnectionManager {
     val edgeVersion:      StateFlow<String>        = _edgeVersion
     val standaloneMode:   StateFlow<Boolean>       = _standaloneMode
     val lastHeartbeatMs:  StateFlow<Long>          = _lastHeartbeatMs
+    val streamChunks:     StateFlow<List<String>>  = _streamChunks
 
     // ── Init ──────────────────────────────────────────────────────────────────
     fun init(context: Context) {
@@ -150,6 +153,21 @@ object PiConnectionManager {
                     "connect_ack" -> {
                         _edgeVersion.value = json.optString("edge_version", "–")
                         Log.i(TAG, "Edge version: ${_edgeVersion.value}")
+                        // BUG 3 FIX: Parse Pi settings from connect_ack and sync to local prefs
+                        val settingsData = json.optJSONObject("data")
+                        if (settingsData != null) {
+                            val piSettings = mutableMapOf<String, Any?>()
+                            if (settingsData.has("volume")) piSettings["volume"] = settingsData.optInt("volume", 50)
+                            if (settingsData.has("inference_delay")) piSettings["inference_delay"] = settingsData.optDouble("inference_delay", 0.05)
+                            if (settingsData.has("inference_model")) piSettings["inference_model"] = settingsData.optString("inference_model", "yolox")
+                            if (settingsData.has("language")) piSettings["language"] = settingsData.optString("language", "en")
+                            if (settingsData.has("inference_running")) piSettings["inference_running"] = settingsData.optBoolean("inference_running", true)
+                            appContext?.let { ctx ->
+                                scope.launch {
+                                    PreferencesManager.getInstance(ctx).updateFromPiSettings(piSettings)
+                                }
+                            }
+                        }
                     }
                     "heartbeat" -> {
                         _lastHeartbeatMs.value = System.currentTimeMillis()
@@ -163,6 +181,10 @@ object PiConnectionManager {
                     }
                     "environment" -> {
                         // Already stored in _logs; UI parses from there
+                    }
+                    "stream_chunk" -> {
+                        // BUG 2 FIX: Forward stream chunks to the stream flow for LiveStreamScreen
+                        _streamChunks.value = _streamChunks.value + str
                     }
                 }
             } catch (_: Exception) {}
