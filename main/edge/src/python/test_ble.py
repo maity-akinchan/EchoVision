@@ -9,10 +9,17 @@ SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
 TX_UUID      = "0000ffe1-0000-1000-8000-00805f9b34fb"
 RX_UUID      = "0000ffe2-0000-1000-8000-00805f9b34fb"
 
-def rx_handler(request):
-    val = request.value.decode("utf-8").strip()
+def rx_handler(*args):
+    # Support both old (request) and new (characteristic, value) bless API signatures
+    if len(args) == 2:
+        characteristic, value = args
+        raw = value
+    else:
+        raw = args[0].value
+        
+    val = raw.decode("utf-8").strip()
     log.info(f"Received from Android: {val}")
-    return request.value
+    return raw
 
 async def run_server():
     server = BlessServer(name="EchoVision")

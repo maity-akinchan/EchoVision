@@ -191,8 +191,8 @@ else
     # BLE stack: pure Python — NO compilation
     echo "  → bleak + bless (pure Python BLE)"
     uv pip install --python "$VENV_DIR/bin/python3" \
-        "bleak==0.20.2" \
-        "bless==0.2.2"
+        "bleak" \
+        "bless"
 
     # GPIO + Security + Imaging
     echo "  → gpiozero, cryptography, Pillow"
@@ -234,6 +234,25 @@ fi
 systemctl is-active --quiet bluetooth 2>/dev/null \
     && ok "bluetooth.service running" \
     || warn "bluetooth.service not running — start with: sudo systemctl start bluetooth"
+
+# Write D-Bus policy to allow non-root users to host the EchoVision BLE GATT server
+DBUS_POLICY="/etc/dbus-1/system.d/echovision_ble.conf"
+act "Writing D-Bus policy for EchoVision BLE"
+cat << 'EOF' | sudo tee "$DBUS_POLICY" >/dev/null
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy group="bluetooth">
+    <allow own="org.bluez.EchoVision"/>
+    <allow send_destination="org.bluez.EchoVision"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination="org.bluez.EchoVision"/>
+  </policy>
+</busconfig>
+EOF
+sudo systemctl reload dbus 2>/dev/null || true
+ok "D-Bus policy written and reloaded"
 
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "6/6  systemd Services (written, NOT enabled)"
@@ -327,8 +346,8 @@ done
 chmod +x "$SRC_DIR/bash/"*.sh "$SRC_DIR/lua/"*.lua 2>/dev/null || true
 
 # Ensure user is in necessary groups for hardware access without sudo (fixes GPIO/camera permission denied)
-act "Ensuring $USER is in hardware groups (gpio, video, render, i2c)"
-for grp in gpio video render i2c; do
+act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth)"
+for grp in gpio video render i2c bluetooth; do
     if getent group "$grp" >/dev/null 2>&1; then
         sudo usermod -a -G "$grp" "$USER" 2>/dev/null || true
     fi

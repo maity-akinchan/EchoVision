@@ -80,8 +80,12 @@ class BLEServer:
             log.debug(f"notify failed: {e}")
 
     # ── RX handler (called from bless in a thread) ─────────────────────────────
-    def _on_rx(self, request):
-        raw = request.value
+    def _on_rx(self, *args):
+        if len(args) == 2:
+            char, value = args
+            raw = value
+        else:
+            raw = args[0].value
         try:
             val = raw.decode("utf-8").strip()
 
