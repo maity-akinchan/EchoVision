@@ -427,12 +427,18 @@ class InferenceEngine:
     # ── Safe camera read ───────────────────────────────────────────────────────
     def _safe_read(self, retries: int = 3):
         """Read a frame from the camera with validation and retry.
-        libcamerify can return ret=True with a malformed/zero-size frame
-        during camera warm-up or on the first few reads after mode change.
+        libcamerify can throw cv2.error from inside cap.read() itself
+        (before returning), so we catch that here and reinitialize the capture.
         Returns (True, frame) or (False, None).
         """
         for attempt in range(retries):
-            ret, frame = self.cap.read()
+            try:
+                ret, frame = self.cap.read()
+            except cv2.error as e:
+                log.warning(f"cap.read() cv2.error on attempt {attempt + 1}: {e}")
+                self._reinit_camera()
+                time.sleep(0.5)
+                continue
             if not ret:
                 time.sleep(0.15)
                 continue
@@ -446,6 +452,20 @@ class InferenceEngine:
                 continue
             return True, frame
         return False, None
+
+    def _reinit_camera(self):
+        """Release and reopen VideoCapture — called after cv2.error from cap.read()."""
+        log.info("Reinitializing camera…")
+        try:
+            self.cap.release()
+        except Exception:
+            pass
+        time.sleep(0.5)
+        self.cap = cv2.VideoCapture(0)
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        log.info("Camera reinitialized")
 
     # ── Live Stream ────────────────────────────────────────────────────────────
     def _handle_live_stream(self):

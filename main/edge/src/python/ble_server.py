@@ -211,21 +211,22 @@ class BLEServer:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
-        # Reset BT adapter to clear any stale advertisement registered by a
-        # previous ble_server.py instance that didn't shut down cleanly.
-        # This prevents "Failed to register advertisement" DBusError.
-        log.info("Resetting BT adapter (hci0)...")
+        # Restart bluetoothd to clear any stale advertisement object left by a
+        # previous ble_server.py instance that was killed without cleanup.
+        # hciconfig alone is NOT enough — bluetoothd's D-Bus object manager still
+        # holds the old advertisement path. A full daemon restart clears it.
+        log.info("Restarting bluetooth daemon to clear stale advertisements…")
         import subprocess
-        for cmd in (
-            "hciconfig hci0 noleadv",   # stop any existing legacy advertising
-            "hciconfig hci0 down",
-            "hciconfig hci0 up",
-        ):
-            try:
-                subprocess.run(cmd.split(), capture_output=True, timeout=5)
-            except Exception as e:
-                log.debug(f"hciconfig step '{cmd}': {e}")
-        await asyncio.sleep(1.5)  # give bluetoothd time to re-register the adapter
+        try:
+            subprocess.run(
+                ["sudo", "systemctl", "restart", "bluetooth"],
+                capture_output=True, timeout=10
+            )
+            log.info("bluetoothd restarted")
+        except Exception as e:
+            log.warning(f"bluetoothd restart failed: {e} — continuing anyway")
+        await asyncio.sleep(3.0)  # wait for bluetoothd to fully come back up
+
 
         # Retry server.start() up to 3 times with back-off — DBus may need a moment
         for attempt in range(1, 4):
