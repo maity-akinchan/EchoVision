@@ -38,7 +38,7 @@ picamera2
 pyzbar
 
 # ── Security / misc ───────────────────────────────────────────────────────────
-cryptography==42.0.5
+cryptography==46.0.7
 Pillow==10.3.0
 
 # ── Networking (P2P bridge) ───────────────────────────────────────────────────
