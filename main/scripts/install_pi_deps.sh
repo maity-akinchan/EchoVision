@@ -81,17 +81,14 @@ chk "Python 3"           python3
 # Camera (system python3-picamera2 avoids pip picamera2 build)
 chk "Camera"             libcamera-apps libcamera-dev python3-picamera2 libzbar0
 
-# GPIO — pre-built .deb, replaces pip lgpio + RPi.GPIO compilation
-chk "GPIO"               python3-lgpio python3-gpiozero
+# GPIO — pre-built .deb for lgpio C extension
+chk "GPIO"               python3-lgpio
 
 # DBus/GLib for future use (bt_agent dropped, kept for bless internals)
 chk "DBus/GLib"          python3-dbus python3-gi gir1.2-glib-2.0
 
-# Pillow (system package, no compilation)
-chk "Pillow"             python3-pil
-
-# QR decode — apt package (pure Python pyzbar fallback handled below)
-chk "pyzbar"             python3-pyzbar 2>/dev/null || true
+# pyzbar: NOT in Bookworm apt repos. Installed via pip (pure Python, ctypes → libzbar0).
+# libzbar0 (the C library) IS in apt and is checked above.
 
 # Audio: ALSA only (DietPi PWM = snd_bcm2835 + amixer/espeak)
 chk "Audio (ALSA + TTS)" alsa-utils espeak-ng espeak-ng-data
@@ -114,13 +111,6 @@ else
     ok "All system packages present — skipping apt-get update"
 fi
 
-# python3-pyzbar fallback: not in bookworm repos, install via pip (pure Python)
-if ! pkg_ok python3-pyzbar; then
-    # Check if pyzbar is already importable (could be in an older venv)
-    python3 -c "import pyzbar" 2>/dev/null && ok "pyzbar importable (existing)" || {
-        act "python3-pyzbar not in apt — will install via pip (pure Python, zero compilation)"
-    }
-fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "2/6  Audio (ALSA / snd_bcm2835 PWM)"
@@ -204,10 +194,12 @@ else
         "bleak==0.20.2" \
         "bless==0.2.2"
 
-    # cryptography: manylinux aarch64 wheel — NO compilation
-    echo "  → cryptography (aarch64 wheel)"
+    # GPIO + Security + Imaging
+    echo "  → gpiozero, cryptography, Pillow"
     uv pip install --python "$VENV_DIR/bin/python3" \
-        "cryptography==42.0.5"
+        "gpiozero==2.0.1" \
+        "cryptography==42.0.5" \
+        "Pillow==10.3.0"
 
     # pyzbar: pure Python (ctypes → system libzbar0) — NO compilation
     echo "  → pyzbar (pure Python, uses system libzbar0)"

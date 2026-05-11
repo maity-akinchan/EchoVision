@@ -2,8 +2,7 @@
 # Zero-compilation pip packages only.
 # The venv is created with --system-site-packages, so these apt packages
 # are inherited automatically (no pip needed for them):
-#   python3-lgpio, python3-gpiozero, python3-picamera2,
-#   python3-pil, python3-dbus, python3-gi
+#   python3-lgpio, python3-picamera2, python3-dbus, python3-gi
 #
 # ALL packages below are pre-built aarch64 wheels or pure Python.
 # NOTHING here requires gcc/make on the Pi.
@@ -17,7 +16,10 @@ opencv-python-headless==4.9.0.80
 bleak==0.20.2
 bless==0.2.2
 
-# ── Security (manylinux aarch64 wheel) ───────────────────────────────────────
+# ── GPIO + Security + Imaging ────────────────────────────────────────────────
+# Pillow is a many-linux aarch64 wheel. gpiozero is pure Python.
+gpiozero==2.0.1
+Pillow==10.3.0
 cryptography==42.0.5
 
 # ── QR decode (pure Python ctypes → system libzbar0) ─────────────────────────
@@ -25,11 +27,9 @@ cryptography==42.0.5
 pyzbar
 
 # ── NOT in this file (provided by apt via --system-site-packages) ─────────────
-# python3-lgpio        → replaces pip lgpio (would compile)
-# python3-gpiozero     → replaces pip gpiozero
+# python3-lgpio        → replaces pip lgpio (which would compile)
 # python3-picamera2    → camera stack
-# python3-pil          → Pillow
-# python3-dbus         → replaces pip dbus-python (would compile)
+# python3-dbus         → replaces pip dbus-python (which would compile)
 # python3-gi           → GLib/GObject
 # netifaces            → REMOVED: p2p_bridge.py now uses /proc/net/dev directly
 # RPi.GPIO             → REMOVED: gpiozero uses lgpio backend (no RPi.GPIO needed)
