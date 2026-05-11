@@ -83,8 +83,26 @@ apply_ota() {
 mkdir -p "$CONFIG_DIR"
 log "EchoVision bootstrap starting (edge dir: $EDGE_DIR)"
 
+cleanup() {
+    log "Received shutdown signal — terminating coordinator"
+    kill "$LUA_PID" 2>/dev/null || true
+    # Kill any background children (inference, ble, speak) that Lua spawned
+    for pid_file in /tmp/echovision/*.pid; do
+        [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
+    done
+    exit 0
+}
+trap cleanup SIGINT SIGTERM
+
 while true; do
-    lua5.4 "$LUA_MAIN"
+    lua5.4 "$LUA_MAIN" &
+    LUA_PID=$!
+    
+    # Wait for Lua to finish. If a signal arrives, wait is interrupted and trap runs.
+    wait "$LUA_PID" || true
+    # wait does not return the exit code if interrupted, but we can get it by wait again or from the variable if it exited naturally
+    # Actually, we can just get the exit code from a non-interrupted wait:
+    wait "$LUA_PID" 2>/dev/null
     EXIT_CODE=$?
 
     if [ "$EXIT_CODE" -eq 42 ]; then
@@ -97,6 +115,6 @@ while true; do
         break
     else
         log "main.lua crashed (exit $EXIT_CODE) — restarting in 5s"
-        sleep 5
+        sleep 5 & wait $!
     fi
 done

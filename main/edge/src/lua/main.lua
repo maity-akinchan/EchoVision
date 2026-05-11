@@ -19,10 +19,7 @@ local VENV_PY    = HOME     .. "/.venv/echovision/bin/python3"
 local OTA_SIGNAL = CONFIG_DIR .. "/ota_signal.json"
 
 -- Runtime dir on tmpfs — fast, auto-cleaned on reboot
-local UID_H      = io.popen("id -u")
-local UID        = (UID_H and UID_H:read("*a"):gsub("%s+", "")) or "1000"
-if UID_H then UID_H:close() end
-local RUN_DIR    = "/run/user/" .. UID .. "/echovision"
+local RUN_DIR    = "/tmp/echovision"
 
 -- Named pipe paths
 local PIPES = {

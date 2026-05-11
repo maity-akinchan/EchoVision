@@ -186,7 +186,7 @@ else
     # OpenCV headless: manylinux aarch64 wheel — NO compilation
     echo "  → opencv-python-headless (manylinux aarch64 wheel)"
     uv pip install --python "$VENV_DIR/bin/python3" \
-        "opencv-python-headless"
+        "opencv-python-headless" "numpy<2"
 
     # BLE stack: pure Python — NO compilation
     echo "  → bleak + bless (pure Python BLE)"
@@ -325,6 +325,14 @@ done
 
 # Make all scripts executable
 chmod +x "$SRC_DIR/bash/"*.sh "$SRC_DIR/lua/"*.lua 2>/dev/null || true
+
+# Ensure user is in necessary groups for hardware access without sudo (fixes GPIO/camera permission denied)
+act "Ensuring $USER is in hardware groups (gpio, video, render, i2c)"
+for grp in gpio video render i2c; do
+    if getent group "$grp" >/dev/null 2>&1; then
+        sudo usermod -a -G "$grp" "$USER" 2>/dev/null || true
+    fi
+done
 
 echo ""
 echo "╔══════════════════════════════════════════════════════════════════╗"
