@@ -4,11 +4,13 @@
 -- Run by: bash/bootstrap.sh
 -- Exit code 42 = OTA update requested (bootstrap.sh handles the apply).
 
-local settings_mod = require("settings")
-
 -- ── Paths ─────────────────────────────────────────────────────────────────────
 local HOME       = os.getenv("HOME") or "/root"
 local SCRIPT_DIR = debug.getinfo(1, "S").source:match("@(.+/)[^/]+$") or "./"
+
+-- Add script directory to Lua path so we can find settings.lua
+package.path = SCRIPT_DIR .. "?.lua;" .. package.path
+local settings_mod = require("settings")
 local SRC_DIR    = SCRIPT_DIR:gsub("lua/$", "")         -- edge/src/
 local BASH_DIR   = SRC_DIR  .. "bash"
 local PY_DIR     = SRC_DIR  .. "python"
