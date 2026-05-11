@@ -42,9 +42,10 @@ class BLEServer:
         self.pf = os.path.join(a.config, "paired_devices.json")
         self.connected = False
         self.server = None
-        # Pipe write ends (keep open so readers never see EOF)
-        self._cmd_w  = open(a.commands,  "w", buffering=1)
-        self._tts_w  = open(a.tts,       "w", buffering=1)
+        # Pipe write ends (open with r+ to avoid blocking if no reader is ready yet)
+        # This prevents the script from hanging if inference.py isn't running.
+        self._cmd_w  = open(a.commands,  "r+", buffering=1)
+        self._tts_w  = open(a.tts,       "r+", buffering=1)
 
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
@@ -88,6 +89,7 @@ class BLEServer:
             raw = args[0].value
         try:
             val = raw.decode("utf-8").strip()
+            log.info(f"RX from Android: {val}")
 
             if val == "CONNECT":
                 self.connected = True
@@ -104,10 +106,12 @@ class BLEServer:
                 self._cmd_w.flush()
 
             elif val == "FORGET_DEVICE":
+                log.info("FORGET_DEVICE requested. Clearing paired MACs.")
                 self._save_macs(set())
                 try: os.remove(self.pf)
                 except FileNotFoundError: pass
                 self.connected = False
+                log.warning("Device forgotten on Pi. IMPORTANT: You must also unpair from Android system settings or pairing will fail next time.")
 
             else:
                 cmd = json.loads(val)

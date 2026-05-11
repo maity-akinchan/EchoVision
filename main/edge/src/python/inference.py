@@ -262,7 +262,9 @@ class InferenceEngine:
             self.interpreter.get_tensor(self.output_details[1]["index"]),
             self.interpreter.get_tensor(self.output_details[2]["index"]),
         )
-        if dets: self._announce(dets)
+        if dets:
+            log.info(f"Detections: {[d['label'] for d in dets]}")
+            self._announce(dets)
         time.sleep(delay)
 
 
