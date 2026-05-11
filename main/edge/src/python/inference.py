@@ -48,10 +48,10 @@ class InferenceEngine:
         self.labels = []
         self.model_name = self.settings.get("inference_model", "yolox")
         self._load_model()
-        self.cap = cv2.VideoCapture(0)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        self._reinit_count = 0
+        self._last_reinit = 0.0
+        self.cap = self._open_camera()
+        self._stream_sock = None  # TCP socket for Wi-Fi Direct streaming
         self.prev_frame = None
         self.last_announce = 0.0
         self.last_motion = time.time()
@@ -64,8 +64,10 @@ class InferenceEngine:
         # N seconds to catch static scenes (e.g., person standing still).
         self._last_forced_check = time.time()
         self._forced_check_interval = 10.0  # seconds
-        # Live stream: last frame send time (for ~2 fps cap)
+        # Live stream: last frame send time
         self._last_stream_frame = 0.0
+        self._stream_host = self.settings.get("stream_host", "192.168.49.1")
+        self._stream_port = 8989
         self._setup_gpio()
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.detections, a.tts, a.commands):
@@ -453,55 +455,89 @@ class InferenceEngine:
             return True, frame
         return False, None
 
+    @staticmethod
+    def _open_camera():
+        """Open the camera WITHOUT cap.set() — libcamerify manages resolution
+        internally and cap.set() corrupts its buffer layout, causing
+        'Bad new number of rows in reshape' on the next cap.read().
+        Resolution is controlled via LIBCAMERA_WIDTH/HEIGHT env vars
+        (set by main.lua) or defaults to the sensor's preferred mode."""
+        cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            log.warning("Camera open failed, retrying with default backend…")
+            cap = cv2.VideoCapture(0)
+        # Warm-up: libcamerify needs a few frames to stabilize
+        time.sleep(1.5)
+        for _ in range(10):
+            try:
+                cap.read()
+            except Exception:
+                pass
+            time.sleep(0.05)
+        log.info("Camera opened and warmed up")
+        return cap
+
     def _reinit_camera(self):
-        """Release and reopen VideoCapture — called after cv2.error from cap.read()."""
-        log.info("Reinitializing camera…")
+        """Release and reopen VideoCapture with exponential backoff."""
+        self._reinit_count += 1
+        # Exponential backoff: 2s, 4s, 8s, max 30s
+        backoff = min(30.0, 2.0 * (2 ** min(self._reinit_count - 1, 4)))
+        log.info(f"Reinitializing camera (attempt {self._reinit_count}, backoff {backoff:.0f}s)…")
         try:
             self.cap.release()
         except Exception:
             pass
-        time.sleep(0.5)
-        self.cap = cv2.VideoCapture(0)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        time.sleep(backoff)
+        self.cap = self._open_camera()
         log.info("Camera reinitialized")
 
     # ── Live Stream ────────────────────────────────────────────────────────────
     def _handle_live_stream(self):
-        """When live_stream is True, capture frames and send as
-        chunked JPEG over the detections pipe for BLE forwarding to Android.
-        Target: ~2 fps (BLE bandwidth constraint, not CPU)."""
+        """Stream JPEG frames over TCP to Android's Wi-Fi Direct Group Owner.
+        Protocol: [4-byte big-endian length][JPEG bytes] per frame.
+        Target: ~8 fps over Wi-Fi Direct TCP (vs 2 fps over BLE)."""
+        import socket, struct
+
+        # Establish TCP connection on first call (or reconnect on failure)
+        if self._stream_sock is None:
+            host = self.settings.get("stream_host", self._stream_host)
+            port = self._stream_port
+            log.info(f"Connecting to stream receiver at {host}:{port}…")
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(5.0)
+                sock.connect((host, port))
+                self._stream_sock = sock
+                log.info(f"Stream connected to {host}:{port}")
+            except Exception as e:
+                log.warning(f"Stream connect failed: {e} — retrying in 3s")
+                time.sleep(3.0)
+                return
+
         now = time.time()
-        if now - self._last_stream_frame < 0.5:  # 2 fps cap
-            time.sleep(0.05)
+        if now - self._last_stream_frame < 0.12:  # ~8 fps cap
+            time.sleep(0.01)
             return
 
-        ok, frame = self._safe_read(retries=3)
+        ok, frame = self._safe_read(retries=2)
         if not ok:
-            log.warning("Live stream: failed to read valid frame — skipping")
-            time.sleep(0.5)
+            time.sleep(0.2)
             return
 
         self._last_stream_frame = now
-        # Encode as low-quality JPEG to fit BLE bandwidth
-        encode_ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 20])
+        encode_ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 50])
         if not encode_ok or buf is None:
-            log.warning("Live stream: JPEG encode failed — skipping frame")
             return
-        b64 = base64.b64encode(buf.tobytes()).decode("ascii")
-        # Split into 400-byte chunks for BLE MTU
-        chunk_size = 400
-        total = (len(b64) + chunk_size - 1) // chunk_size
-        for idx in range(total):
-            chunk = b64[idx * chunk_size : (idx + 1) * chunk_size]
-            msg = json.dumps({"type": "stream_chunk", "idx": idx, "total": total, "data": chunk})
-            try:
-                self._det_w.write(msg + "\n")
-                self._det_w.flush()
-            except Exception as e:
-                log.warning(f"Stream chunk write error: {e}")
-                return
+
+        data = buf.tobytes()
+        try:
+            import struct
+            self._stream_sock.sendall(struct.pack(">I", len(data)) + data)
+        except Exception as e:
+            log.warning(f"Stream send error: {e} — reconnecting")
+            try: self._stream_sock.close()
+            except Exception: pass
+            self._stream_sock = None
 
     # ── Main loop ──────────────────────────────────────────────────────────────
     def run(self):

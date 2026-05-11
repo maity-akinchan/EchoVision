@@ -211,21 +211,11 @@ class BLEServer:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
-        # Restart bluetoothd to clear any stale advertisement object left by a
-        # previous ble_server.py instance that was killed without cleanup.
-        # hciconfig alone is NOT enough — bluetoothd's D-Bus object manager still
-        # holds the old advertisement path. A full daemon restart clears it.
-        log.info("Restarting bluetooth daemon to clear stale advertisements…")
-        import subprocess
-        try:
-            subprocess.run(
-                ["sudo", "systemctl", "restart", "bluetooth"],
-                capture_output=True, timeout=10
-            )
-            log.info("bluetoothd restarted")
-        except Exception as e:
-            log.warning(f"bluetoothd restart failed: {e} — continuing anyway")
-        await asyncio.sleep(3.0)  # wait for bluetoothd to fully come back up
+        # Wait for any stale advertisement from a previous ble_server.py to
+        # auto-deregister.  When the old process dies its D-Bus connection drops
+        # and bluetoothd removes the orphaned advertisement object.
+        log.info("Waiting 5s for stale BLE advertisements to clear…")
+        await asyncio.sleep(5.0)
 
 
         # Retry server.start() up to 3 times with back-off — DBus may need a moment

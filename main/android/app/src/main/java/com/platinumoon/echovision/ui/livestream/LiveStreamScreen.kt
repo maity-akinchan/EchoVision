@@ -1,8 +1,6 @@
 package com.platinumoon.echovision.ui.livestream
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Base64
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,84 +18,37 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
-import org.json.JSONObject
+import kotlinx.coroutines.*
+import java.io.DataInputStream
+import java.net.ServerSocket
 
-private const val TAG = "LiveStreamScreen"
+private const val TAG = "LiveStream"
+private const val STREAM_PORT = 8989
 
 /**
- * BUG 2 FIX: Actual MJPEG rendering instead of stub.
+ * LiveStreamScreen — Receives MJPEG frames from Pi over Wi-Fi Direct TCP.
  *
- * Flow:
- * 1. User toggles live stream → Pi disables inference, starts sending JPEG chunks over BLE
- * 2. Each frame is split into 400-byte base64 chunks: {"type":"stream_chunk","idx":N,"total":T,"data":"<b64>"}
- * 3. This screen reassembles chunks into complete base64 strings → decodes to Bitmap
- * 4. Target: ~2 fps (BLE bandwidth constraint)
+ * Protocol: Pi connects to Android on port 8989 and sends:
+ *   [4-byte big-endian length][JPEG bytes] per frame.
+ * Target: ~8 fps over Wi-Fi Direct (vs ~2 fps over BLE).
  */
 @Composable
 fun LiveStreamScreen() {
     var isLiveStreaming by remember { mutableStateOf(false) }
-    var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var latestFrame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var frameCount by remember { mutableIntStateOf(0) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var statusMsg by remember { mutableStateOf("Idle") }
+    var serverJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
 
-    // Reassembly buffer
-    val chunkBuffer = remember { mutableMapOf<Int, String>() }
-    var expectedTotal by remember { mutableIntStateOf(0) }
-
-    // Observe stream chunks from PiConnectionManager
-    val streamChunks by PiConnectionManager.streamChunks.collectAsState()
-
-    // Process new chunks as they arrive
-    LaunchedEffect(streamChunks) {
-        if (!isLiveStreaming || streamChunks.isEmpty()) return@LaunchedEffect
-
-        // Process the latest chunk (last element)
-        val latestChunk = streamChunks.lastOrNull() ?: return@LaunchedEffect
-        try {
-            val json = JSONObject(latestChunk)
-            if (json.optString("type") != "stream_chunk") return@LaunchedEffect
-
-            val idx = json.getInt("idx")
-            val total = json.getInt("total")
-            val data = json.getString("data")
-
-            expectedTotal = total
-            chunkBuffer[idx] = data
-
-            // Check if we have all chunks for this frame
-            if (chunkBuffer.size >= total) {
-                // Reassemble base64 string in order
-                val fullBase64 = buildString {
-                    for (i in 0 until total) {
-                        append(chunkBuffer[i] ?: "")
-                    }
-                }
-                chunkBuffer.clear()
-
-                // Decode JPEG
-                val bytes = Base64.decode(fullBase64, Base64.DEFAULT)
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bitmap != null) {
-                    currentBitmap?.recycle()
-                    currentBitmap = bitmap
-                    frameCount++
-                    errorMsg = null
-                } else {
-                    errorMsg = "Failed to decode frame"
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Chunk parse error: ${e.message}")
-        }
-    }
-
-    // Cleanup on dispose
+    // Clean up on screen exit
     DisposableEffect(Unit) {
         onDispose {
+            serverJob?.cancel()
             if (isLiveStreaming) {
                 PiConnectionManager.setLiveStreamMode(false)
             }
-            currentBitmap?.recycle()
+            latestFrame?.recycle()
         }
     }
 
@@ -109,13 +60,13 @@ fun LiveStreamScreen() {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            "Hub-Driven Inference (Live Stream)",
+            "Live Camera Stream",
             style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.semantics { contentDescription = "Live stream page heading" }
+            modifier = Modifier.semantics { contentDescription = "Live stream heading" }
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "Move all compute logic from Raspberry Pi to Android device. Disables local edge inference.",
+            "Streams camera feed from Pi over Wi-Fi Direct TCP.\nDisables edge inference while active.",
             style = MaterialTheme.typography.bodySmall,
             color = Color.Gray,
             textAlign = TextAlign.Center
@@ -126,28 +77,46 @@ fun LiveStreamScreen() {
             onClick = {
                 isLiveStreaming = !isLiveStreaming
                 PiConnectionManager.setLiveStreamMode(isLiveStreaming)
-                if (!isLiveStreaming) {
-                    currentBitmap?.recycle()
-                    currentBitmap = null
-                    chunkBuffer.clear()
+                if (isLiveStreaming) {
+                    statusMsg = "Starting TCP server on port $STREAM_PORT…"
+                    serverJob = scope.launch(Dispatchers.IO) {
+                        runStreamServer(
+                            onFrame = { bitmap ->
+                                latestFrame?.recycle()
+                                latestFrame = bitmap
+                                frameCount++
+                            },
+                            onStatus = { statusMsg = it }
+                        )
+                    }
+                } else {
+                    serverJob?.cancel()
+                    serverJob = null
+                    latestFrame?.recycle()
+                    latestFrame = null
                     frameCount = 0
-                    errorMsg = null
+                    statusMsg = "Stopped"
                 }
             },
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (isLiveStreaming) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                containerColor = if (isLiveStreaming) MaterialTheme.colorScheme.error
+                                 else MaterialTheme.colorScheme.primary
             ),
             modifier = Modifier.semantics {
                 contentDescription = if (isLiveStreaming) "Stop live stream" else "Start live stream"
             }
         ) {
-            Text(if (isLiveStreaming) "Stop Live Stream" else "Start High-Bandwidth P2P Stream")
+            Text(if (isLiveStreaming) "Stop Live Stream" else "Start Wi-Fi Direct Stream")
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Status
+        Text(statusMsg, style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         if (isLiveStreaming) {
-            // Frame display area
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -155,9 +124,10 @@ fun LiveStreamScreen() {
                     .background(Color.DarkGray),
                 contentAlignment = Alignment.Center
             ) {
-                if (currentBitmap != null) {
+                val bmp = latestFrame
+                if (bmp != null && !bmp.isRecycled) {
                     Image(
-                        bitmap = currentBitmap!!.asImageBitmap(),
+                        bitmap = bmp.asImageBitmap(),
                         contentDescription = "Live camera feed from Pi",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
@@ -165,52 +135,89 @@ fun LiveStreamScreen() {
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = Color.White)
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            "Waiting for frames from Pi…\n(~2 fps over BLE)",
+                            "Waiting for Pi to connect…",
                             color = Color.White,
-                            textAlign = TextAlign.Center,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-
-            // Status bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    "Frames: $frameCount",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF4CAF50),
-                    modifier = Modifier.semantics { contentDescription = "Frames received: $frameCount" }
-                )
-                if (expectedTotal > 0) {
-                    Text(
-                        "Chunks: ${chunkBuffer.size}/$expectedTotal",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.Gray
-                    )
-                }
-            }
-
-            if (errorMsg != null) {
-                Text(
-                    errorMsg!!,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
+            Text(
+                "Frames: $frameCount",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color(0xFF4CAF50),
+                modifier = Modifier.semantics { contentDescription = "Frames received: $frameCount" }
+            )
         } else {
             Text(
-                "Edge Inference is currently managing the environment natively to save power and bandwidth.",
+                "Edge inference is managing the environment natively to save power.",
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { contentDescription = "Edge inference mode active" }
             )
         }
+    }
+}
+
+/**
+ * TCP server that accepts one connection from the Pi and reads length-prefixed JPEG frames.
+ * Runs on Dispatchers.IO, cancelled when user stops the stream.
+ */
+private suspend fun runStreamServer(
+    onFrame: (android.graphics.Bitmap) -> Unit,
+    onStatus: (String) -> Unit
+) {
+    var server: ServerSocket? = null
+    try {
+        server = ServerSocket(STREAM_PORT)
+        server.reuseAddress = true
+        server.soTimeout = 0 // block until connection
+        onStatus("Listening on port $STREAM_PORT — waiting for Pi…")
+        Log.i(TAG, "Stream server listening on port $STREAM_PORT")
+
+        while (currentCoroutineContext().isActive) {
+            val socket = server.accept()
+            onStatus("Pi connected from ${socket.inetAddress.hostAddress}")
+            Log.i(TAG, "Pi connected: ${socket.inetAddress.hostAddress}")
+
+            try {
+                val input = DataInputStream(socket.getInputStream())
+                while (currentCoroutineContext().isActive) {
+                    // Read 4-byte big-endian length
+                    val len = input.readInt()
+                    if (len <= 0 || len > 5_000_000) {
+                        Log.w(TAG, "Invalid frame length: $len — skipping")
+                        continue
+                    }
+                    // Read JPEG bytes
+                    val buf = ByteArray(len)
+                    input.readFully(buf)
+                    // Decode
+                    val bitmap = BitmapFactory.decodeByteArray(buf, 0, len)
+                    if (bitmap != null) {
+                        withContext(Dispatchers.Main) { onFrame(bitmap) }
+                    }
+                }
+            } catch (e: Exception) {
+                if (currentCoroutineContext().isActive) {
+                    Log.w(TAG, "Stream read error: ${e.message} — waiting for reconnect")
+                    onStatus("Disconnected — waiting for Pi…")
+                }
+            } finally {
+                try { socket.close() } catch (_: Exception) {}
+            }
+        }
+    } catch (e: Exception) {
+        if (currentCoroutineContext().isActive) {
+            Log.e(TAG, "Stream server error: ${e.message}")
+            onStatus("Server error: ${e.message}")
+        }
+    } finally {
+        try { server?.close() } catch (_: Exception) {}
+        Log.i(TAG, "Stream server stopped")
     }
 }
