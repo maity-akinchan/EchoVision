@@ -195,10 +195,23 @@ class BLEServerProcess:
 
     def set_volume(self, vol: int):
         update_settings({"volume": vol})
+        # DietPi PWM audio uses ALSA (snd_bcm2835), not PulseAudio/PipeWire.
+        # Try amixer first (ALSA), fall back to pactl for non-DietPi setups.
         try:
-            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{vol}%"], check=True)
-        except Exception as exc:
-            log.warning(f"Volume set failed: {exc}")
+            subprocess.run(
+                ["amixer", "-q", "sset", "PCM", f"{vol}%"],
+                check=True, stderr=subprocess.DEVNULL
+            )
+            log.debug(f"Volume set via amixer: {vol}%")
+        except Exception:
+            try:
+                subprocess.run(
+                    ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{vol}%"],
+                    check=True, stderr=subprocess.DEVNULL
+                )
+                log.debug(f"Volume set via pactl: {vol}%")
+            except Exception as exc:
+                log.warning(f"Volume set failed (amixer + pactl both failed): {exc}")
 
     # ── BLE send helpers ──────────────────────────────────────────────────────
     def _notify(self, char_uuid: str, payload: str):
