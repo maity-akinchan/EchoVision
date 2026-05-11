@@ -79,7 +79,7 @@ chk() {
 chk "Python 3"           python3
 
 # Camera (system python3-picamera2 avoids pip picamera2 build)
-chk "Camera"             libcamera-apps libcamera-dev python3-picamera2 libzbar0
+chk "Camera"             libcamera-apps-lite libcamera-dev python3-picamera2 libzbar0
 
 # GPIO — pre-built .deb for lgpio C extension
 chk "GPIO"               python3-lgpio
