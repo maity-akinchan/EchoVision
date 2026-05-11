@@ -55,6 +55,9 @@ class InferenceEngine:
         self._setup_gpio()
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.detections, a.tts, a.commands):
+            dirname = os.path.dirname(p)
+            if dirname and not os.path.exists(dirname):
+                os.makedirs(dirname, exist_ok=True)
             if not os.path.exists(p):
                 try: os.mkfifo(p)
                 except FileExistsError: pass
