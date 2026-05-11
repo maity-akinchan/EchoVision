@@ -113,9 +113,11 @@ class InferenceEngine:
         os.system(f"amixer -q sset PCM {v}% 2>/dev/null")
 
     def _trigger_pair(self):
+        """Physical button press: trigger a full BT reset so any device can pair fresh."""
         try:
-            with open(self.a.pairing, "w") as f:
-                f.write("pair\n")
+            with open("/tmp/echovision/bt_reset.trigger", "w") as f:
+                f.write("reset\n")
+            log.info("BT reset trigger written (button pressed)")
         except Exception:
             pass
 

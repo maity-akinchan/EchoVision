@@ -123,8 +123,10 @@ local function main()
     setup()
     io.write("[coordinator] EchoVision starting\n"); io.flush()
 
-    -- Bluetooth init (fire-and-forget, bluetoothctl handles its own lifetime)
-    os.execute("bash " .. BASH_DIR .. "/bt_setup.sh &")
+    -- Bluetooth manager (handles pairing, stale bonds, ghost connections)
+    local bt_cmd = string.format("%s %s/bt_manager.py", VENV_PY, PY_DIR)
+    spawn("bt", bt_cmd)
+    os.execute("sleep 2")  -- give bt_manager time to power on + start agent
 
     -- TTS speak daemon (reads tts.pipe, calls espeak-ng)
     spawn("speak", "bash " .. BASH_DIR .. "/speak.sh " .. PIPES.tts)
@@ -148,6 +150,7 @@ local function main()
                 led("red"); os.execute("sleep 1"); led("green")
                 if name == "inference" then spawn("inference", "libcamerify " .. inf_cmd)
                 elseif name == "ble"   then spawn("ble", ble_cmd)
+                elseif name == "bt"    then spawn("bt", bt_cmd)
                 elseif name == "speak" then
                     spawn("speak", "bash " .. BASH_DIR .. "/speak.sh " .. PIPES.tts)
                 end

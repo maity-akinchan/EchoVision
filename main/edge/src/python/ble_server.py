@@ -21,6 +21,8 @@ TX_UUID      = "0000ffe1-0000-1000-8000-00805f9b34fb"
 RX_UUID      = "0000ffe2-0000-1000-8000-00805f9b34fb"
 TRIGGER_UUID = "0000ffe3-0000-1000-8000-00805f9b34fb"
 EDGE_VERSION = "2.0.0"
+BT_FORGET_TRIGGER = "/tmp/echovision/bt_forget.trigger"
+BT_RESET_TRIGGER  = "/tmp/echovision/bt_reset.trigger"
 
 DEFAULT = dict(
     inference_model="yolox", inference_delay=0.05, volume=50,
@@ -42,6 +44,7 @@ class BLEServer:
         self.pf = os.path.join(a.config, "paired_devices.json")
         self.connected = False
         self.server = None
+        self._ble_mac = None  # MAC of currently connected Android device
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.commands, a.tts):
             dirname = os.path.dirname(p)
@@ -115,12 +118,20 @@ class BLEServer:
                 self._cmd_w.flush()
 
             elif val == "FORGET_DEVICE":
-                log.info("FORGET_DEVICE requested. Clearing paired MACs.")
+                mac = self._ble_mac or ""
+                log.info(f"FORGET_DEVICE received for MAC={mac!r}")
                 self._save_macs(set())
                 try: os.remove(self.pf)
                 except FileNotFoundError: pass
                 self.connected = False
-                log.warning("Device forgotten on Pi. IMPORTANT: You must also unpair from Android system settings or pairing will fail next time.")
+                # Signal bt_manager.py to remove the BlueZ bond so device can re-pair cleanly
+                try:
+                    with open(BT_FORGET_TRIGGER, "w") as f:
+                        f.write(mac)
+                    log.info(f"Forget trigger written for {mac!r}")
+                except Exception as e:
+                    log.error(f"Could not write forget trigger: {e}")
+                self._ble_mac = None
 
             else:
                 cmd = json.loads(val)
@@ -129,7 +140,9 @@ class BLEServer:
                 if action == "pair_confirm":
                     mac = cmd.get("mac", "")
                     if mac:
+                        self._ble_mac = mac
                         macs = self._load_macs(); macs.add(mac); self._save_macs(macs)
+                        log.info(f"Device {mac} confirmed as paired")
 
                 elif action == "update_settings":
                     patch = cmd.get("data", {})
