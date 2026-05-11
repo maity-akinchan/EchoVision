@@ -1,433 +1,293 @@
 #!/bin/bash
 # EchoVision Pi — install_pi_deps.sh
-# Target: DietPi (Bookworm, 64-bit) on Pi Zero 2W with PWM audio (BCM/ALSA)
+# Target  : DietPi (Bookworm 64-bit) on Pi Zero 2W, PWM audio (snd_bcm2835/ALSA)
+# Approach: ZERO on-device compilation.
+#             C extensions → apt pre-built .deb
+#             Python pip   → pre-built aarch64 wheels or pure-Python only
+# Re-run safely — acts as a health-check; prints [OK] / [INSTALL] per step.
 #
-# Usage : bash install_pi_deps.sh
-# Safe to re-run — acts as a health-check on subsequent runs.
-#   • Each step prints [OK] if already satisfied or [INSTALLING/FIXING] if action is needed.
-#   • Services are written to /etc/systemd/system/ but NOT enabled.
-#     Enable manually once you have confirmed headless WiFi is stable:
-#       sudo systemctl enable echovision-bt-agent echovision echovision-p2p echovision-pairing
-#
-# PWM Audio note:
-#   DietPi uses ALSA + snd_bcm2835 by default (no PipeWire/PulseAudio).
-#   Volume is controlled via `amixer` not `pactl`.
-#   GPIO PWM pins 12/13/18/19 are reserved for audio — see main.py comments.
+# Services are WRITTEN but NOT ENABLED.
+# Enable manually after confirming headless WiFi is stable:
+#   sudo systemctl enable echovision echovision-p2p echovision-pairing
 
 set -euo pipefail
 
-# ── Paths ─────────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-EDGE_DIR="$(realpath "${SCRIPT_DIR}/../edge/src")"
+EDGE_DIR="$(realpath "$SCRIPT_DIR/../edge")"
+SRC_DIR="$EDGE_DIR/src"
 CONFIG_DIR="$HOME/.config/echovision"
 VENV_DIR="$HOME/.venv/echovision"
 LOG_FILE="/tmp/echovision_install.log"
 
-# ── Colour helpers ────────────────────────────────────────────────────────────
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
-ok()      { echo -e "  ${GREEN}[OK]${NC}        $*"; }
-action()  { echo -e "  ${YELLOW}[INSTALLING]${NC} $*"; }
-warn()    { echo -e "  ${RED}[WARN]${NC}      $*"; }
-header()  { echo ""; echo "━━━ $* ━━━"; }
+ok()     { echo -e "  ${GREEN}[OK]${NC}      $*"; }
+act()    { echo -e "  ${YELLOW}[INSTALL]${NC} $*"; }
+warn()   { echo -e "  ${RED}[WARN]${NC}    $*"; }
+hdr()    { echo ""; echo "━━━ $* ━━━"; }
 
-# ── Detect DietPi ─────────────────────────────────────────────────────────────
 IS_DIETPI=false
-if [ -f /boot/dietpi.txt ] || [ -f /boot/firmware/dietpi.txt ] || [ -f /DietPi/dietpi.txt ]; then
-    IS_DIETPI=true
-fi
+[[ -f /boot/dietpi.txt || -f /boot/firmware/dietpi.txt ]] && IS_DIETPI=true
 
 echo ""
-echo "╔══════════════════════════════════════════════╗"
-echo "║   EchoVision Pi Setup — Health Check Mode   ║"
-echo "╚══════════════════════════════════════════════╝"
+echo "╔══════════════════════════════════════════════════╗"
+echo "║   EchoVision Pi Setup — Zero-Compile Edition    ║"
+echo "╚══════════════════════════════════════════════════╝"
 echo ""
-echo "  Edge dir : $EDGE_DIR"
-echo "  Venv     : $VENV_DIR"
-echo "  Config   : $CONFIG_DIR"
-$IS_DIETPI && echo "  Platform : DietPi (detected)" || echo "  Platform : Raspberry Pi OS"
-echo "  Log      : $LOG_FILE"
+echo "  Edge : $EDGE_DIR"
+echo "  Venv : $VENV_DIR"
+$IS_DIETPI && echo "  Platform : DietPi" || echo "  Platform : Raspberry Pi OS"
 echo ""
 
 mkdir -p "$CONFIG_DIR"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 0 — Swap / Memory
-# DietPi uses zramswap by default, not dphys-swapfile.
-# We only touch zram; never break DietPi's boot-time zram service.
-# ═══════════════════════════════════════════════════════════════════════════════
-header "0/7  Swap / Memory"
-
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "0/6  Swap"
+# ─────────────────────────────────────────────────────────────────────────────
 if $IS_DIETPI; then
-    # DietPi: ensure zramswap is active (it is by default — just verify)
-    if swapon --show | grep -q zram 2>/dev/null; then
-        SWAP_MB=$(free -m | awk '/Swap:/{print $2}')
-        ok "zram swap active (${SWAP_MB} MB)"
+    if swapon --show 2>/dev/null | grep -q .; then
+        ok "Swap active ($(free -m | awk '/Swap:/{print $2}') MB)"
     else
-        warn "No swap detected — enable via dietpi-config > Performance Options > Zram"
+        warn "No swap detected — enable via: dietpi-config > Performance Options > Zram"
     fi
 else
-    # Raspberry Pi OS: bump dphys-swapfile to 1 GB for compilation
-    SWAP_FILE="/etc/dphys-swapfile"
-    if grep -q "CONF_SWAPSIZE=" "$SWAP_FILE" 2>/dev/null; then
-        current_swap=$(grep "CONF_SWAPSIZE=" "$SWAP_FILE" | grep -o '[0-9]*')
-        if [ "${current_swap:-0}" -lt 1024 ]; then
-            action "Bumping dphys-swapfile to 1024 MB"
-            sudo sed -i 's/CONF_SWAPSIZE=.*/CONF_SWAPSIZE=1024/' "$SWAP_FILE"
-            sudo dphys-swapfile setup
-            sudo dphys-swapfile swapon
-        else
-            ok "Swap already >= 1 GB (${current_swap} MB)"
-        fi
+    SFILE="/etc/dphys-swapfile"
+    if grep -q "CONF_SWAPSIZE=" "$SFILE" 2>/dev/null; then
+        csw=$(grep "CONF_SWAPSIZE=" "$SFILE" | grep -o '[0-9]*')
+        if [ "${csw:-0}" -lt 512 ]; then
+            act "Bumping swap to 512 MB"
+            sudo sed -i 's/CONF_SWAPSIZE=.*/CONF_SWAPSIZE=512/' "$SFILE"
+            sudo dphys-swapfile setup; sudo dphys-swapfile swapon
+        else ok "Swap ${csw} MB"; fi
     fi
 fi
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 1 — System packages (apt health-check)
-# Groups: core python | camera | audio | bluetooth | build (pruned after pip)
-# No GUI / display / X11 packages — headless only.
-# ═══════════════════════════════════════════════════════════════════════════════
-header "1/7  System Packages"
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "1/6  System Packages (apt — zero compilation)"
+# ─────────────────────────────────────────────────────────────────────────────
+pkg_ok() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
 
-apt_need=()
-
-check_pkg() {
-    # Returns 0 (true) if package is installed, 1 if not.
-    dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"
+need=()
+chk() {
+    local label="$1"; shift; local miss=()
+    for p in "$@"; do pkg_ok "$p" || miss+=("$p"); done
+    if [ ${#miss[@]} -eq 0 ]; then ok "$label"
+    else act "$label — ${miss[*]}"; need+=("${miss[@]}"); fi
 }
 
-install_if_missing() {
-    local label="$1"; shift
-    local missing=()
-    for pkg in "$@"; do
-        check_pkg "$pkg" || missing+=("$pkg")
-    done
-    if [ ${#missing[@]} -eq 0 ]; then
-        ok "$label"
-    else
-        action "$label — missing: ${missing[*]}"
-        apt_need+=("${missing[@]}")
-    fi
-}
+# Python runtime (no pip, no build tools needed)
+chk "Python 3"           python3
 
-# Core Python (runtime only — no full python3-pip since we use uv)
-install_if_missing "Python 3 runtime" \
-    python3 python3-dev
+# Camera (system python3-picamera2 avoids pip picamera2 build)
+chk "Camera"             libcamera-apps libcamera-dev python3-picamera2 libzbar0
 
-# Camera stack (libcamera + picamera2 Python bindings via apt — avoids
-# heavy build on the Pi; pyzbar Python wrapper installed via pip)
-install_if_missing "Camera stack" \
-    libcamera-apps libcamera-dev python3-picamera2 libzbar0
+# GPIO — pre-built .deb, replaces pip lgpio + RPi.GPIO compilation
+chk "GPIO"               python3-lgpio python3-gpiozero
 
-# Audio — ALSA only (DietPi PWM audio = snd_bcm2835 + ALSA userspace tools)
-# alsa-utils provides aplay, amixer, arecord.
-# espeak-ng is the TTS engine. No PipeWire — not needed for PWM audio headless.
-# pulseaudio-utils is NOT installed; main.py's pactl call is replaced by amixer.
-install_if_missing "Audio (ALSA + TTS)" \
-    alsa-utils espeak-ng espeak-ng-data
+# DBus/GLib for future use (bt_agent dropped, kept for bless internals)
+chk "DBus/GLib"          python3-dbus python3-gi gir1.2-glib-2.0
 
-# Bluetooth — classic + BLE (bluez), DBus Python bindings for bt_agent.py
-# python3-dbus and python3-gi are system packages (not pip) to avoid build pain.
-install_if_missing "Bluetooth + DBus" \
-    bluez bluez-tools \
-    python3-dbus python3-gi gir1.2-glib-2.0
+# Pillow (system package, no compilation)
+chk "Pillow"             python3-pil
 
-# Build tools — needed only during pip compilation; removed after (step 4b).
-install_if_missing "Build tools (temp)" \
-    gcc make libdbus-1-dev libglib2.0-dev pkg-config
+# QR decode — apt package (pure Python pyzbar fallback handled below)
+chk "pyzbar"             python3-pyzbar 2>/dev/null || true
 
-# Network tools for P2P/WiFi Direct
-install_if_missing "Network tools" \
-    wpasupplicant iw
+# Audio: ALSA only (DietPi PWM = snd_bcm2835 + amixer/espeak)
+chk "Audio (ALSA + TTS)" alsa-utils espeak-ng espeak-ng-data
 
-# Misc runtime tools
-install_if_missing "Runtime misc" \
-    git curl openssl
+# Bluetooth
+chk "Bluetooth"          bluez bluez-tools
 
-# Run apt install for anything missing
-if [ ${#apt_need[@]} -gt 0 ]; then
-    echo ""
-    echo "  Running: apt-get install ${apt_need[*]}"
+# Lua runtime + modules (coordinator + settings)
+chk "Lua"                lua5.4 lua-cjson
+
+# Network / misc tools
+chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl
+
+if [ ${#need[@]} -gt 0 ]; then
+    act "Running apt-get install"
     sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends "${apt_need[@]}"
-    ok "apt install done"
+    sudo apt-get install -y --no-install-recommends "${need[@]}"
+    ok "apt install complete"
 else
     ok "All system packages present — skipping apt-get update"
 fi
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 2 — Audio configuration (ALSA / PWM BCM)
-# DietPi activates snd_bcm2835 via dietpi-config; we just verify & tweak.
-# ═══════════════════════════════════════════════════════════════════════════════
-header "2/7  Audio (ALSA PWM)"
+# python3-pyzbar fallback: not in bookworm repos, install via pip (pure Python)
+if ! pkg_ok python3-pyzbar; then
+    # Check if pyzbar is already importable (could be in an older venv)
+    python3 -c "import pyzbar" 2>/dev/null && ok "pyzbar importable (existing)" || {
+        act "python3-pyzbar not in apt — will install via pip (pure Python, zero compilation)"
+    }
+fi
 
-# Verify the BCM audio kernel module is loaded
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "2/6  Audio (ALSA / snd_bcm2835 PWM)"
+# ─────────────────────────────────────────────────────────────────────────────
 if lsmod | grep -q snd_bcm2835 2>/dev/null; then
-    ok "snd_bcm2835 module loaded"
+    ok "snd_bcm2835 loaded"
 else
-    warn "snd_bcm2835 not loaded — enable PWM audio via dietpi-config > Sound Card > bcm2835"
-    # Attempt non-destructive load (may fail on some kernels, ignore)
     sudo modprobe snd_bcm2835 2>/dev/null || true
-    lsmod | grep -q snd_bcm2835 && ok "snd_bcm2835 loaded now" || warn "Could not load snd_bcm2835 — run dietpi-config to enable it"
+    lsmod | grep -q snd_bcm2835 \
+        && ok "snd_bcm2835 loaded now" \
+        || warn "snd_bcm2835 not loaded — enable PWM audio via dietpi-config > Sound Card"
 fi
 
-# Ensure ALSA default card is set (write only if not already present)
-ASOUND_CONF="$HOME/.asoundrc"
-if grep -q "pcm.!default" "$ASOUND_CONF" 2>/dev/null; then
-    ok "~/.asoundrc already configured"
+ASOUND="$HOME/.asoundrc"
+if grep -q "pcm.!default" "$ASOUND" 2>/dev/null; then ok "~/.asoundrc present"
 else
-    action "Writing ~/.asoundrc for BCM PWM default output"
-    cat > "$ASOUND_CONF" << 'ALSA_EOF'
-# EchoVision: default ALSA output to BCM2835 headphone (PWM)
-pcm.!default {
-    type hw
-    card 0
-}
-ctl.!default {
-    type hw
-    card 0
-}
-ALSA_EOF
+    act "Writing ~/.asoundrc (BCM PWM default output)"
+    cat > "$ASOUND" << 'EOF'
+pcm.!default { type hw; card 0 }
+ctl.!default { type hw; card 0 }
+EOF
 fi
 
-# Set a sane default volume (50%) — idempotent, safe to re-run
-amixer -q sset PCM 50% 2>/dev/null && ok "ALSA master volume set to 50%" || warn "amixer sset failed — check audio card"
+amixer -q sset PCM 50% 2>/dev/null && ok "ALSA PCM volume 50%" \
+    || warn "amixer sset failed — verify audio card is active"
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 3 — Bluetooth configuration
-# ═══════════════════════════════════════════════════════════════════════════════
-header "3/7  Bluetooth"
-
-BT_CONF="/etc/bluetooth/main.conf"
-
-# Set device class to audio/handsfree (0x20041C) for A2DP sink advertising
-if grep -q "^Class = 0x20041C" "$BT_CONF" 2>/dev/null; then
-    ok "Bluetooth class already set (0x20041C)"
-else
-    action "Setting Bluetooth device class to 0x20041C (audio sink)"
-    sudo sed -i 's/^#*Class\s*=.*/Class = 0x20041C/' "$BT_CONF" 2>/dev/null || \
-        echo "" | sudo tee -a "$BT_CONF" > /dev/null && \
-        echo "Class = 0x20041C" | sudo tee -a "$BT_CONF" > /dev/null
-fi
-
-# Ensure bluetoothd is running (not enabled for boot — user does that manually)
-if systemctl is-active --quiet bluetooth 2>/dev/null; then
-    ok "bluetooth.service is active"
-else
-    warn "bluetooth.service is not running — start with: sudo systemctl start bluetooth"
-fi
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 4 — uv + Python venv
-# ═══════════════════════════════════════════════════════════════════════════════
-header "4/7  Python venv (uv)"
-
-# 4a. Install uv if missing
-if command -v uv &>/dev/null; then
-    ok "uv already installed ($(uv --version))"
-else
-    action "Installing uv"
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "3/6  Python venv (uv, pre-built wheels only)"
+# ─────────────────────────────────────────────────────────────────────────────
+# Ensure uv is available
+if ! command -v uv &>/dev/null; then
+    act "Installing uv"
     curl -LsSf https://astral.sh/uv/install.sh | sh
-    export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-    ok "uv installed ($(uv --version))"
 fi
-# Always ensure uv is on PATH for this shell
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+ok "uv $(uv --version)"
 
-# 4b. Health-check: does the venv exist with required packages?
+# Packages to verify inside venv
+VERIFY_PKGS=(tflite_runtime cv2 bless bleak cryptography)
+
 VENV_OK=true
-if [ ! -f "$VENV_DIR/bin/python" ]; then
-    VENV_OK=false
-    action "Venv missing — creating $VENV_DIR"
+[ ! -f "$VENV_DIR/bin/python3" ] && VENV_OK=false
+if $VENV_OK; then
+    for pkg in "${VERIFY_PKGS[@]}"; do
+        "$VENV_DIR/bin/python3" -c "import $pkg" 2>/dev/null || { VENV_OK=false; break; }
+    done
 fi
-
-# List of pip packages we expect (names only, for quick check)
-EXPECTED_PKGS=(
-    numpy tflite_runtime cv2
-    bleak bless
-    gpiozero lgpio RPi
-    picamera2 pyzbar
-    cryptography PIL
-    netifaces
-)
 
 if $VENV_OK; then
-    for pkg in "${EXPECTED_PKGS[@]}"; do
-        if ! "$VENV_DIR/bin/python" -c "import $pkg" 2>/dev/null; then
-            warn "Package missing from venv: $pkg"
-            VENV_OK=false
-        fi
-    done
+    # Also check pyzbar (may be in venv)
+    "$VENV_DIR/bin/python3" -c "import pyzbar" 2>/dev/null || VENV_OK=false
 fi
 
 if $VENV_OK; then
     ok "Python venv healthy — all packages present"
 else
-    action "Building/repairing Python venv"
+    act "Creating/repairing venv at $VENV_DIR"
 
-    # Recreate venv cleanly only if it does not exist; otherwise repair in-place
-    if [ ! -f "$VENV_DIR/bin/python" ]; then
-        uv venv "$VENV_DIR" --python python3
+    # --system-site-packages: inherits apt packages (python3-lgpio, python3-gpiozero,
+    # python3-picamera2, python3-pil, python3-dbus, python3-gi) — zero compilation.
+    if [ ! -f "$VENV_DIR/bin/python3" ]; then
+        uv venv "$VENV_DIR" --python python3 --system-site-packages
     fi
 
-    # shellcheck source=/dev/null
-    source "$VENV_DIR/bin/activate"
+    echo ""
+    echo "  Installing pip packages (all pre-built wheels or pure Python):"
 
-    echo "  → ML / CV"
-    uv pip install \
-        "numpy==1.26.4" \
-        "tflite-runtime==2.14.0" \
+    # tflite-runtime: Google publishes aarch64 wheel — NO compilation
+    echo "  → tflite-runtime (Google aarch64 wheel)"
+    uv pip install --python "$VENV_DIR/bin/python3" \
+        "tflite-runtime==2.14.0"
+
+    # OpenCV headless: manylinux aarch64 wheel — NO compilation
+    echo "  → opencv-python-headless (manylinux aarch64 wheel)"
+    uv pip install --python "$VENV_DIR/bin/python3" \
         "opencv-python-headless==4.9.0.80"
 
-    echo "  → Bluetooth BLE"
-    # bleak pinned: bless 0.2.2 imports bleak internals removed in 0.21+
-    uv pip install \
+    # BLE stack: pure Python — NO compilation
+    echo "  → bleak + bless (pure Python BLE)"
+    uv pip install --python "$VENV_DIR/bin/python3" \
         "bleak==0.20.2" \
         "bless==0.2.2"
 
-    echo "  → GPIO"
-    uv pip install \
-        "gpiozero==2.0.1" \
-        "lgpio" \
-        "RPi.GPIO==0.7.1"
+    # cryptography: manylinux aarch64 wheel — NO compilation
+    echo "  → cryptography (aarch64 wheel)"
+    uv pip install --python "$VENV_DIR/bin/python3" \
+        "cryptography==42.0.5"
 
-    echo "  → Camera / QR"
-    # picamera2 system binding used via apt (python3-picamera2); pip wrapper
-    # adds any missing Python extras. pyzbar needs system libzbar0 (apt above).
-    uv pip install \
-        "picamera2" \
+    # pyzbar: pure Python (ctypes → system libzbar0) — NO compilation
+    echo "  → pyzbar (pure Python, uses system libzbar0)"
+    uv pip install --python "$VENV_DIR/bin/python3" \
         "pyzbar"
 
-    echo "  → Security + misc"
-    uv pip install \
-        "cryptography==42.0.5" \
-        "Pillow==10.3.0"
-
-    echo "  → Networking (P2P bridge)"
-    # netifaces: used by p2p_bridge.py to discover the Wi-Fi Direct interface
-    uv pip install "netifaces"
-
-    ok "All pip packages installed"
-
-    deactivate 2>/dev/null || true
-
-    # 4c. Remove build tools now that compilation is done (keeps footprint small)
-    BUILD_PKGS=(gcc make libdbus-1-dev libglib2.0-dev pkg-config python3-dev)
-    REMOVABLE=()
-    for pkg in "${BUILD_PKGS[@]}"; do
-        check_pkg "$pkg" && REMOVABLE+=("$pkg")
-    done
-    if [ ${#REMOVABLE[@]} -gt 0 ]; then
-        action "Removing build tools to shrink footprint: ${REMOVABLE[*]}"
-        sudo apt-get remove -y --purge "${REMOVABLE[@]}" -qq
-        sudo apt-get autoremove -y -qq
-        ok "Build tools removed"
-    fi
+    ok "pip packages installed — zero compilation used"
 fi
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 5 — ML models
-# ═══════════════════════════════════════════════════════════════════════════════
-header "5/7  ML Models"
-
-MODELS_DIR="${SCRIPT_DIR}/../edge/models"
-if [ -d "$MODELS_DIR" ] && find "$MODELS_DIR" -name "*.tflite" | grep -q .; then
-    MODEL_COUNT=$(find "$MODELS_DIR" -name "*.tflite" | wc -l)
-    ok "Models present ($MODEL_COUNT .tflite file(s))"
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "4/6  ML Models"
+# ─────────────────────────────────────────────────────────────────────────────
+MODELS_DIR="$EDGE_DIR/models"
+if find "$MODELS_DIR" -name "*.tflite" 2>/dev/null | grep -q .; then
+    ok "Models present ($(find "$MODELS_DIR" -name "*.tflite" | wc -l) .tflite file(s))"
 else
-    action "Downloading ML models"
-    bash "${SCRIPT_DIR}/download_models.sh"
+    act "Downloading ML models"
+    bash "$SCRIPT_DIR/download_models.sh"
 fi
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 6 — sudo rule (for OTA apt installs)
-# ═══════════════════════════════════════════════════════════════════════════════
-header "6/7  Sudo Rule"
-
-SUDOERS_FILE="/etc/sudoers.d/echovision"
-SUDOERS_LINE="$USER ALL=(ALL) NOPASSWD: /usr/bin/apt-get"
-if sudo grep -qF "$SUDOERS_LINE" "$SUDOERS_FILE" 2>/dev/null; then
-    ok "Sudoers rule already present"
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "5/6  Bluetooth"
+# ─────────────────────────────────────────────────────────────────────────────
+BT_CONF="/etc/bluetooth/main.conf"
+if grep -q "^Class = 0x20041C" "$BT_CONF" 2>/dev/null; then
+    ok "Bluetooth class set (0x20041C)"
 else
-    action "Writing sudoers rule for OTA apt installs"
-    echo "$SUDOERS_LINE" | sudo tee "$SUDOERS_FILE" > /dev/null
-    sudo chmod 0440 "$SUDOERS_FILE"
-    ok "Sudoers rule written"
+    act "Setting Bluetooth class to 0x20041C"
+    sudo sed -i 's/^#*\s*Class\s*=.*/Class = 0x20041C/' "$BT_CONF" 2>/dev/null || \
+        echo "Class = 0x20041C" | sudo tee -a "$BT_CONF" >/dev/null
 fi
+systemctl is-active --quiet bluetooth 2>/dev/null \
+    && ok "bluetooth.service running" \
+    || warn "bluetooth.service not running — start with: sudo systemctl start bluetooth"
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 7 — systemd service files
-# Services are WRITTEN but NOT ENABLED.
-# Enabling services on DietPi headless can delay/block WiFi on boot.
-# Enable manually after verifying network stability:
-#   sudo systemctl enable echovision-bt-agent echovision echovision-p2p echovision-pairing
-# ═══════════════════════════════════════════════════════════════════════════════
-header "7/7  systemd Services (install only, not enabled)"
+# ─────────────────────────────────────────────────────────────────────────────
+hdr "6/6  systemd Services (written, NOT enabled)"
+# ─────────────────────────────────────────────────────────────────────────────
+# IMPORTANT: Services are NOT enabled here.
+# DietPi headless: enabling services before confirming WiFi works can
+# block the network from starting at boot, making the device unreachable.
+# After testing, enable with:
+#   sudo systemctl enable echovision echovision-p2p echovision-pairing
 
-PYTHON_BIN="$VENV_DIR/bin/python"
-RELOAD_NEEDED=false
+VENV_PY="$VENV_DIR/bin/python3"
+BOOT_SH="$SRC_DIR/bash/bootstrap.sh"
+RELOAD=false
 
-write_service_if_changed() {
-    local unit="$1"
-    local content="$2"
-    local dest="/etc/systemd/system/${unit}"
-    local tmpfile
-    tmpfile=$(mktemp)
-    echo "$content" > "$tmpfile"
-    if [ -f "$dest" ] && diff -q "$dest" "$tmpfile" > /dev/null 2>&1; then
+write_unit() {
+    local unit="$1" content="$2" dest="/etc/systemd/system/$unit"
+    local tmp; tmp=$(mktemp)
+    printf '%s' "$content" > "$tmp"
+    if [ -f "$dest" ] && diff -q "$dest" "$tmp" >/dev/null 2>&1; then
         ok "$unit (unchanged)"
-        rm -f "$tmpfile"
     else
-        action "$unit (writing)"
-        sudo cp "$tmpfile" "$dest"
-        rm -f "$tmpfile"
-        RELOAD_NEEDED=true
+        act "$unit"
+        sudo cp "$tmp" "$dest"
+        RELOAD=true
     fi
+    rm -f "$tmp"
 }
 
-# ── echovision-bt-agent.service ───────────────────────────────────────────────
-write_service_if_changed "echovision-bt-agent.service" \
-"[Unit]
-Description=EchoVision Custom BT Agent
-After=bluetooth.service
-PartOf=bluetooth.service
-
-[Service]
-Type=simple
-User=$USER
-ExecStart=${PYTHON_BIN} ${EDGE_DIR}/bt_agent.py
-Restart=on-failure
-RestartSec=5
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=bluetooth.target"
-
-# ── echovision.service ────────────────────────────────────────────────────────
-write_service_if_changed "echovision.service" \
-"[Unit]
-Description=EchoVision Edge Engine
+write_unit "echovision.service" "[Unit]
+Description=EchoVision Edge (Lua coordinator)
 After=network-online.target bluetooth.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=$USER
-WorkingDirectory=${EDGE_DIR}
-ExecStart=${PYTHON_BIN} ${EDGE_DIR}/bootstrap.py
+ExecStart=/bin/bash $BOOT_SH
 Restart=on-failure
 RestartSec=10
-Environment=PYTHONUNBUFFERED=1
 StandardOutput=journal
 StandardError=journal
 
 [Install]
 WantedBy=multi-user.target"
 
-# ── echovision-p2p.service ────────────────────────────────────────────────────
-write_service_if_changed "echovision-p2p.service" \
-"[Unit]
+write_unit "echovision-p2p.service" "[Unit]
 Description=EchoVision P2P Bridge
 After=network-online.target
 Wants=network-online.target
@@ -435,8 +295,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=$USER
-WorkingDirectory=${EDGE_DIR}
-ExecStart=${PYTHON_BIN} ${EDGE_DIR}/p2p_bridge.py
+ExecStart=$VENV_PY $SRC_DIR/python/p2p_bridge.py
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -445,64 +304,48 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target"
 
-# ── echovision-pairing.service ────────────────────────────────────────────────
-write_service_if_changed "echovision-pairing.service" \
-"[Unit]
-Description=EchoVision QR Pairing (one-shot, runs once until paired)
+write_unit "echovision-pairing.service" "[Unit]
+Description=EchoVision QR Pairing (one-shot)
 After=echovision.service
 
 [Service]
 Type=oneshot
 User=$USER
-WorkingDirectory=${EDGE_DIR}
-ExecStart=${PYTHON_BIN} ${EDGE_DIR}/qr_pairing.py
+ExecStart=$VENV_PY $SRC_DIR/python/qr_pairing.py
 StandardOutput=journal
 StandardError=journal
-ConditionPathExists=!${CONFIG_DIR}/device_secret.hex
+ConditionPathExists=!$CONFIG_DIR/device_secret.hex
 
 [Install]
 WantedBy=multi-user.target"
 
-if $RELOAD_NEEDED; then
-    sudo systemctl daemon-reload
-    ok "systemd daemon reloaded"
-fi
+$RELOAD && sudo systemctl daemon-reload && ok "systemd reloaded"
 
-# Explicitly ensure NO service is auto-enabled (guard against re-runs
-# where they might have been partially enabled by a previous version of this script).
-for svc in echovision-bt-agent echovision echovision-p2p echovision-pairing; do
+# Guard: disable any service accidentally enabled by older script versions
+for svc in echovision echovision-p2p echovision-pairing echovision-bt-agent; do
     if systemctl is-enabled --quiet "$svc" 2>/dev/null; then
-        warn "$svc was enabled — disabling (you must enable manually)"
+        warn "$svc was enabled — disabling (enable manually after testing)"
         sudo systemctl disable "$svc" 2>/dev/null || true
     fi
 done
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# Summary
-# ═══════════════════════════════════════════════════════════════════════════════
+# Make all scripts executable
+chmod +x "$SRC_DIR/bash/"*.sh "$SRC_DIR/lua/"*.lua 2>/dev/null || true
+
 echo ""
-echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║   EchoVision Setup Complete ✓                               ║"
-echo "╠══════════════════════════════════════════════════════════════╣"
-echo "║ Venv   : ~/.venv/echovision                                 ║"
-echo "║ Config : ~/.config/echovision/                              ║"
-echo "║ Log    : /tmp/echovision_install.log                        ║"
-echo "╠══════════════════════════════════════════════════════════════╣"
-echo "║ SERVICES (not yet enabled):                                 ║"
-echo "║   echovision-bt-agent  — Bluetooth pairing agent            ║"
-echo "║   echovision           — Main inference + BLE engine        ║"
-echo "║   echovision-p2p       — Wi-Fi Direct image bridge          ║"
-echo "║   echovision-pairing   — One-shot QR pairing (first boot)   ║"
-echo "╠══════════════════════════════════════════════════════════════╣"
-echo "║ To start manually (without enabling at boot):               ║"
-echo "║   sudo systemctl start echovision-bt-agent echovision       ║"
-echo "╠══════════════════════════════════════════════════════════════╣"
-echo "║ To enable at boot AFTER confirming WiFi works headless:     ║"
-echo "║   sudo systemctl enable echovision-bt-agent echovision      ║"
-echo "║   sudo systemctl enable echovision-p2p echovision-pairing   ║"
-echo "╠══════════════════════════════════════════════════════════════╣"
-echo "║ First-time pairing (SSH):                                   ║"
-echo "║   source ~/.venv/echovision/bin/activate                    ║"
-echo "║   python qr_pairing.py          # scan Android QR           ║"
-echo "║   python qr_pairing.py --key X  # manual key entry          ║"
-echo "╚══════════════════════════════════════════════════════════════╝"
+echo "╔══════════════════════════════════════════════════════════════════╗"
+echo "║   EchoVision Setup Complete ✓  (zero compilation)              ║"
+echo "╠══════════════════════════════════════════════════════════════════╣"
+echo "║ Venv     : ~/.venv/echovision  (--system-site-packages)        ║"
+echo "║ Log      : /tmp/echovision_install.log                         ║"
+echo "╠══════════════════════════════════════════════════════════════════╣"
+echo "║ Quick start (test before enabling at boot):                    ║"
+echo "║   sudo systemctl start bluetooth                               ║"
+echo "║   bash $SRC_DIR/bash/bootstrap.sh          ║"
+echo "╠══════════════════════════════════════════════════════════════════╣"
+echo "║ Enable at boot AFTER confirming headless WiFi works:           ║"
+echo "║   sudo systemctl enable echovision echovision-p2p              ║"
+echo "╠══════════════════════════════════════════════════════════════════╣"
+echo "║ First-time pairing (via SSH):                                  ║"
+echo "║   $VENV_PY $SRC_DIR/python/qr_pairing.py   ║"
+echo "╚══════════════════════════════════════════════════════════════════╝"

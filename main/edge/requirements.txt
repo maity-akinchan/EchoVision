@@ -1,47 +1,35 @@
-# EchoVision Edge — Python dependencies
-# Managed by uv (https://github.com/astral-sh/uv)
-# Install via: uv pip install -r requirements.txt
+# EchoVision Edge — requirements.txt
+# Zero-compilation pip packages only.
+# The venv is created with --system-site-packages, so these apt packages
+# are inherited automatically (no pip needed for them):
+#   python3-lgpio, python3-gpiozero, python3-picamera2,
+#   python3-pil, python3-dbus, python3-gi
 #
-# This file replaces environment.yaml (Conda is no longer used).
-# The venv lives at: ~/.venv/echovision
-#
-# Dependency audit (Pi Zero 2W / DietPi + PWM audio):
-#   KEPT:   tflite-runtime, opencv-headless, numpy, bless, bleak, gpiozero,
-#           lgpio, RPi.GPIO, picamera2, pyzbar, cryptography, Pillow,
-#           netifaces (p2p_bridge.py — Wi-Fi Direct interface discovery)
-#   REMOVED: qrcode[pil]  — Pi no longer generates QR codes (Android does)
-#            dbus-python  — provided by system python3-dbus via apt
-#            dbus-fast    — pulled in by bless; pinned bleak avoids the build
-#            conda itself — replaced by uv+venv
-#   AUDIO:  PipeWire/pactl NOT used — DietPi PWM uses ALSA/amixer (snd_bcm2835)
+# ALL packages below are pre-built aarch64 wheels or pure Python.
+# NOTHING here requires gcc/make on the Pi.
 
-# ── ML / CV ──────────────────────────────────────────────────────────────────
+# ── ML / CV (Google + manylinux pre-built aarch64 wheels) ────────────────────
 tflite-runtime==2.14.0
 opencv-python-headless==4.9.0.80
-numpy==1.26.4
 
-# ── Bluetooth (BLE GATT server) ───────────────────────────────────────────────
-# IMPORTANT: bleak must be pinned to 0.20.2.
-# bless 0.2.2 imports bleak.backends.bluezdbus.characteristic internally,
-# which was removed in bleak 0.21+.
+# ── BLE GATT server (pure Python — zero C code) ───────────────────────────────
+# bleak pinned: bless 0.2.2 uses bleak internals removed in 0.21+
 bleak==0.20.2
 bless==0.2.2
 
-# ── GPIO ─────────────────────────────────────────────────────────────────────
-gpiozero==2.0.1
-lgpio
-RPi.GPIO==0.7.1
+# ── Security (manylinux aarch64 wheel) ───────────────────────────────────────
+cryptography==42.0.5
 
-# ── Camera / QR scanning ─────────────────────────────────────────────────────
-# System deps required: libzbar0, libcamera-dev, python3-picamera2 (via apt)
-picamera2
+# ── QR decode (pure Python ctypes → system libzbar0) ─────────────────────────
+# Only installed via pip if python3-pyzbar is not available in apt (bookworm)
 pyzbar
 
-# ── Security / misc ───────────────────────────────────────────────────────────
-cryptography==42.0.5
-Pillow==10.3.0
-
-# ── Networking (P2P bridge) ───────────────────────────────────────────────────
-# netifaces: p2p_bridge.py uses this to enumerate interfaces and find the
-# Wi-Fi Direct (p2p-*) interface created by wpa_supplicant.
-netifaces
+# ── NOT in this file (provided by apt via --system-site-packages) ─────────────
+# python3-lgpio        → replaces pip lgpio (would compile)
+# python3-gpiozero     → replaces pip gpiozero
+# python3-picamera2    → camera stack
+# python3-pil          → Pillow
+# python3-dbus         → replaces pip dbus-python (would compile)
+# python3-gi           → GLib/GObject
+# netifaces            → REMOVED: p2p_bridge.py now uses /proc/net/dev directly
+# RPi.GPIO             → REMOVED: gpiozero uses lgpio backend (no RPi.GPIO needed)

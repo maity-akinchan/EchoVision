@@ -1,0 +1,209 @@
+"""
+EchoVision — ble_server.py
+BLE GATT server. Reads detections from pipe, sends to Android.
+Receives commands from Android, forwards to inference.py via pipe.
+
+Deps (ALL zero compilation):
+  bless==0.2.2   — pure Python BLE GATT server
+  bleak==0.20.2  — pure Python BLE client (bless dependency)
+  cryptography   — pre-built aarch64 wheel (for HMAC secret verification)
+"""
+import argparse, asyncio, json, logging, os, threading, time
+from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions
+from cryptography.hazmat.primitives import hmac as crypto_hmac, hashes
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [ble_server] %(message)s")
+log = logging.getLogger("ble_server")
+
+# UUIDs (unchanged — keeps Android app compatible)
+SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
+TX_UUID      = "0000ffe1-0000-1000-8000-00805f9b34fb"
+RX_UUID      = "0000ffe2-0000-1000-8000-00805f9b34fb"
+TRIGGER_UUID = "0000ffe3-0000-1000-8000-00805f9b34fb"
+EDGE_VERSION = "2.0.0"
+
+DEFAULT = dict(
+    inference_model="yolox", inference_delay=0.05, volume=50,
+    inference_running=True, silence_timer_duration=5.0,
+    language="en", deep_sleep_threshold=30.0,
+)
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    for a in ("--detections", "--commands", "--tts", "--config", "--pairing"):
+        p.add_argument(a, required=True)
+    return p.parse_args()
+
+
+class BLEServer:
+    def __init__(self, a):
+        self.a = a
+        self.sf = os.path.join(a.config, "settings.json")
+        self.pf = os.path.join(a.config, "paired_devices.json")
+        self.connected = False
+        self.server = None
+        # Pipe write ends (keep open so readers never see EOF)
+        self._cmd_w  = open(a.commands,  "w", buffering=1)
+        self._tts_w  = open(a.tts,       "w", buffering=1)
+
+    # ── Settings ───────────────────────────────────────────────────────────────
+    def _load(self):
+        try:
+            with open(self.sf) as f:
+                return {**DEFAULT, **json.load(f)}
+        except Exception:
+            return dict(DEFAULT)
+
+    def _save(self, patch):
+        s = self._load(); s.update(patch)
+        with open(self.sf, "w") as f:
+            json.dump(s, f, indent=2)
+
+    # ── Paired MACs ────────────────────────────────────────────────────────────
+    def _load_macs(self):
+        try:
+            with open(self.pf) as f:
+                return set(json.load(f).get("macs", []))
+        except Exception:
+            return set()
+
+    def _save_macs(self, macs):
+        with open(self.pf, "w") as f:
+            json.dump({"macs": list(macs)}, f)
+
+    # ── BLE notify ─────────────────────────────────────────────────────────────
+    def _notify(self, uuid, payload: str):
+        try:
+            self.server.get_characteristic(uuid).value = payload.encode()
+            self.server.update_value(SERVICE_UUID, uuid)
+        except Exception as e:
+            log.debug(f"notify failed: {e}")
+
+    # ── RX handler (called from bless in a thread) ─────────────────────────────
+    def _on_rx(self, request):
+        raw = request.value
+        try:
+            val = raw.decode("utf-8").strip()
+
+            if val == "CONNECT":
+                self.connected = True
+                self._cmd_w.write(json.dumps({"action": "set_connected", "connected": True}) + "\n")
+                self._cmd_w.flush()
+                ack = json.dumps({"type": "connect_ack", "edge_version": EDGE_VERSION,
+                                  "data": self._load()})
+                self._notify(TX_UUID, ack)
+                log.info("Android connected")
+
+            elif val == "DISCONNECT":
+                self.connected = False
+                self._cmd_w.write(json.dumps({"action": "set_connected", "connected": False}) + "\n")
+                self._cmd_w.flush()
+
+            elif val == "FORGET_DEVICE":
+                self._save_macs(set())
+                try: os.remove(self.pf)
+                except FileNotFoundError: pass
+                self.connected = False
+
+            else:
+                cmd = json.loads(val)
+                action = cmd.get("action", "")
+
+                if action == "pair_confirm":
+                    mac = cmd.get("mac", "")
+                    if mac:
+                        macs = self._load_macs(); macs.add(mac); self._save_macs(macs)
+
+                elif action == "update_settings":
+                    patch = cmd.get("data", {})
+                    self._save(patch)
+                    self._cmd_w.write(json.dumps({"action": "update_settings", "data": patch}) + "\n")
+                    self._cmd_w.flush()
+                    if "volume" in patch:
+                        os.system(f"amixer -q sset PCM {patch['volume']}% 2>/dev/null")
+
+                elif action in ("recalibrate", "reset_motion_baseline", "set_language"):
+                    self._cmd_w.write(json.dumps(cmd) + "\n"); self._cmd_w.flush()
+
+                elif action == "ota_ready":
+                    # Write OTA signal file; main.lua will exit 42 and bootstrap.sh applies
+                    sig = os.path.join(self.a.config, "ota_signal.json")
+                    with open(sig, "w") as f:
+                        json.dump({"ts": int(time.time())}, f)
+                    log.info("OTA signal written")
+
+        except Exception as e:
+            log.warning(f"RX error: {e}")
+            self._notify(TX_UUID, json.dumps({"type": "error", "msg": str(e)}))
+        return raw
+
+    # ── Detection pipe reader (background thread) ──────────────────────────────
+    def _read_detections(self):
+        """Reads JSON lines from the detections pipe and forwards to Android."""
+        log.info("Detection pipe reader started")
+        while True:
+            try:
+                with open(self.a.detections, "r") as pipe:
+                    for line in pipe:
+                        line = line.strip()
+                        if not line: continue
+                        try:
+                            msg = json.loads(line)
+                            if self.connected:
+                                self._notify(TX_UUID, json.dumps(msg))
+                                # Trigger for person detections
+                                dets = msg.get("detections", [])
+                                if any(d["label"] == "person" for d in dets):
+                                    self._notify(TRIGGER_UUID, "1")
+                                    asyncio.run_coroutine_threadsafe(
+                                        self._reset_trigger(), self._loop)
+                        except Exception as e:
+                            log.debug(f"Detection parse: {e}")
+            except Exception as e:
+                log.warning(f"Detection pipe error: {e}")
+                time.sleep(1)
+
+    async def _reset_trigger(self):
+        await asyncio.sleep(1.0)
+        self._notify(TRIGGER_UUID, "0")
+
+    # ── Heartbeat ──────────────────────────────────────────────────────────────
+    async def _heartbeat(self):
+        while True:
+            await asyncio.sleep(5)
+            if self.connected:
+                self._notify(TX_UUID, json.dumps(
+                    {"type": "heartbeat", "ts": int(time.time()), "v": EDGE_VERSION}))
+
+    # ── BLE setup & run ────────────────────────────────────────────────────────
+    async def run(self):
+        self._loop = asyncio.get_event_loop()
+
+        self.server = BlessServer(name="EchoVision")
+        await self.server.add_new_service(SERVICE_UUID)
+        await self.server.add_new_characteristic(
+            SERVICE_UUID, TX_UUID,
+            GATTCharacteristicProperties.notify, b"",
+            GATTAttributePermissions.readable)
+        await self.server.add_new_characteristic(
+            SERVICE_UUID, RX_UUID,
+            GATTCharacteristicProperties.write, b"",
+            GATTAttributePermissions.writeable)
+        await self.server.add_new_characteristic(
+            SERVICE_UUID, TRIGGER_UUID,
+            GATTCharacteristicProperties.notify, b"0",
+            GATTAttributePermissions.readable)
+        self.server.write_request_func = self._on_rx
+        await self.server.start()
+        log.info("BLE server advertising as 'EchoVision'")
+
+        # Start detection pipe reader in a daemon thread
+        t = threading.Thread(target=self._read_detections, daemon=True)
+        t.start()
+
+        await self._heartbeat()
+
+
+if __name__ == "__main__":
+    srv = BLEServer(parse_args())
+    asyncio.run(srv.run())
