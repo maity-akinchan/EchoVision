@@ -424,9 +424,32 @@ class InferenceEngine:
         except Exception:
             pass
 
+    # ── Safe camera read ───────────────────────────────────────────────────────
+    def _safe_read(self, retries: int = 3):
+        """Read a frame from the camera with validation and retry.
+        libcamerify can return ret=True with a malformed/zero-size frame
+        during camera warm-up or on the first few reads after mode change.
+        Returns (True, frame) or (False, None).
+        """
+        for attempt in range(retries):
+            ret, frame = self.cap.read()
+            if not ret:
+                time.sleep(0.15)
+                continue
+            if frame is None or frame.size == 0:
+                log.debug(f"Empty frame on attempt {attempt + 1}, retrying…")
+                time.sleep(0.1)
+                continue
+            if len(frame.shape) < 2 or frame.shape[0] == 0 or frame.shape[1] == 0:
+                log.debug(f"Malformed frame shape {frame.shape} on attempt {attempt + 1}, retrying…")
+                time.sleep(0.1)
+                continue
+            return True, frame
+        return False, None
+
     # ── Live Stream ────────────────────────────────────────────────────────────
     def _handle_live_stream(self):
-        """BUG 2 FIX: When live_stream is True, capture frames and send as
+        """When live_stream is True, capture frames and send as
         chunked JPEG over the detections pipe for BLE forwarding to Android.
         Target: ~2 fps (BLE bandwidth constraint, not CPU)."""
         now = time.time()
@@ -434,14 +457,18 @@ class InferenceEngine:
             time.sleep(0.05)
             return
 
-        ret, frame = self.cap.read()
-        if not ret:
+        ok, frame = self._safe_read(retries=3)
+        if not ok:
+            log.warning("Live stream: failed to read valid frame — skipping")
             time.sleep(0.5)
             return
 
         self._last_stream_frame = now
         # Encode as low-quality JPEG to fit BLE bandwidth
-        _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 20])
+        encode_ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 20])
+        if not encode_ok or buf is None:
+            log.warning("Live stream: JPEG encode failed — skipping frame")
+            return
         b64 = base64.b64encode(buf.tobytes()).decode("ascii")
         # Split into 400-byte chunks for BLE MTU
         chunk_size = 400
@@ -482,13 +509,13 @@ class InferenceEngine:
                 self.deep_sleep = True
                 log.info(f"Deep sleep — idle {idle:.0f}s")
             time.sleep(2.0)
-            ret, frame = self.cap.read()
-            if ret: self._motion(frame)
+            ok, frame = self._safe_read(retries=1)
+            if ok: self._motion(frame)
             return
 
         delay = self.settings.get("inference_delay", 0.05)
-        ret, frame = self.cap.read()
-        if not ret: time.sleep(1.0); return
+        ok, frame = self._safe_read(retries=3)
+        if not ok: time.sleep(1.0); return
 
         motion_detected = self._motion(frame)
         # BUG 1 FIX: Bypass motion gate for first detection and periodic forced checks

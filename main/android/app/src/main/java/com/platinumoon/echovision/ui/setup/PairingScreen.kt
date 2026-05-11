@@ -119,7 +119,7 @@ fun PairingScreen(onPaired: () -> Unit) {
                     contentDescription = "Pairing QR code",
                     modifier = Modifier.fillMaxSize().padding(8.dp)
                 )
-            }
+            
         } else {
             Box(
                 modifier = Modifier.size(260.dp).background(androidx.compose.ui.graphics.Color.DarkGray, RoundedCornerShape(16.dp)),

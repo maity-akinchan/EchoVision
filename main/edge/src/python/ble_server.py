@@ -211,23 +211,50 @@ class BLEServer:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
-        self.server = BlessServer(name="EchoVision")
-        await self.server.add_new_service(SERVICE_UUID)
-        await self.server.add_new_characteristic(
-            SERVICE_UUID, TX_UUID,
-            GATTCharacteristicProperties.notify, b"",
-            GATTAttributePermissions.readable)
-        await self.server.add_new_characteristic(
-            SERVICE_UUID, RX_UUID,
-            GATTCharacteristicProperties.write, b"",
-            GATTAttributePermissions.writeable)
-        await self.server.add_new_characteristic(
-            SERVICE_UUID, TRIGGER_UUID,
-            GATTCharacteristicProperties.notify, b"0",
-            GATTAttributePermissions.readable)
-        self.server.write_request_func = self._on_rx
-        await self.server.start()
-        log.info("BLE server advertising as 'EchoVision'")
+        # Reset BT adapter to clear any stale advertisement registered by a
+        # previous ble_server.py instance that didn't shut down cleanly.
+        # This prevents "Failed to register advertisement" DBusError.
+        log.info("Resetting BT adapter (hci0)...")
+        import subprocess
+        for cmd in (
+            "hciconfig hci0 noleadv",   # stop any existing legacy advertising
+            "hciconfig hci0 down",
+            "hciconfig hci0 up",
+        ):
+            try:
+                subprocess.run(cmd.split(), capture_output=True, timeout=5)
+            except Exception as e:
+                log.debug(f"hciconfig step '{cmd}': {e}")
+        await asyncio.sleep(1.5)  # give bluetoothd time to re-register the adapter
+
+        # Retry server.start() up to 3 times with back-off — DBus may need a moment
+        for attempt in range(1, 4):
+            try:
+                self.server = BlessServer(name="EchoVision")
+                await self.server.add_new_service(SERVICE_UUID)
+                await self.server.add_new_characteristic(
+                    SERVICE_UUID, TX_UUID,
+                    GATTCharacteristicProperties.notify, b"",
+                    GATTAttributePermissions.readable)
+                await self.server.add_new_characteristic(
+                    SERVICE_UUID, RX_UUID,
+                    GATTCharacteristicProperties.write, b"",
+                    GATTAttributePermissions.writeable)
+                await self.server.add_new_characteristic(
+                    SERVICE_UUID, TRIGGER_UUID,
+                    GATTCharacteristicProperties.notify, b"0",
+                    GATTAttributePermissions.readable)
+                self.server.write_request_func = self._on_rx
+                await self.server.start()
+                log.info(f"BLE server advertising as 'EchoVision' (attempt {attempt})")
+                break  # success
+            except Exception as e:
+                log.warning(f"BLE start attempt {attempt}/3 failed: {e}")
+                if attempt < 3:
+                    await asyncio.sleep(3.0 * attempt)  # 3s, 6s back-off
+                else:
+                    log.error("BLE server failed to start after 3 attempts — exiting")
+                    raise
 
         # Start detection pipe reader in a daemon thread
         t = threading.Thread(target=self._read_detections, daemon=True)
