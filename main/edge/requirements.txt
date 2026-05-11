@@ -39,7 +39,7 @@ pyzbar
 
 # ── Security / misc ───────────────────────────────────────────────────────────
 cryptography==42.0.5
-Pillow==10.3.0
+Pillow==12.2.0
 
 # ── Networking (P2P bridge) ───────────────────────────────────────────────────
 # netifaces: p2p_bridge.py uses this to enumerate interfaces and find the
