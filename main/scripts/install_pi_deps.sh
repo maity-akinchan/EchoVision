@@ -209,16 +209,16 @@ else
     ok "pip packages installed — zero compilation used"
 fi
 
-# ─────────────────────────────────────────────────────────────────────────────
-hdr "4/6  ML Models"
-# ─────────────────────────────────────────────────────────────────────────────
-MODELS_DIR="$EDGE_DIR/models"
-if find "$MODELS_DIR" -name "*.tflite" 2>/dev/null | grep -q .; then
-    ok "Models present ($(find "$MODELS_DIR" -name "*.tflite" | wc -l) .tflite file(s))"
-else
-    act "Downloading ML models"
-    bash "$SCRIPT_DIR/download_models.sh"
-fi
+# # ─────────────────────────────────────────────────────────────────────────────
+# hdr "4/6  ML Models"
+# # ─────────────────────────────────────────────────────────────────────────────
+# MODELS_DIR="$EDGE_DIR/models"
+# if find "$MODELS_DIR" -name "*.tflite" 2>/dev/null | grep -q .; then
+#     ok "Models present ($(find "$MODELS_DIR" -name "*.tflite" | wc -l) .tflite file(s))"
+# else
+#     act "Downloading ML models"
+#     bash "$SCRIPT_DIR/download_models.sh"
+# fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "5/6  Bluetooth"
@@ -249,7 +249,9 @@ BOOT_SH="$SRC_DIR/bash/bootstrap.sh"
 RELOAD=false
 
 write_unit() {
-    local unit="$1" content="$2" dest="/etc/systemd/system/$unit"
+    local unit="$1"
+    local content="$2"
+    local dest="/etc/systemd/system/$unit"
     local tmp; tmp=$(mktemp)
     printf '%s' "$content" > "$tmp"
     if [ -f "$dest" ] && diff -q "$dest" "$tmp" >/dev/null 2>&1; then
