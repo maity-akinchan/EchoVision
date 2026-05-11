@@ -131,7 +131,7 @@ local function main()
 
     -- Inference engine
     local inf_cmd = make_cmd("inference.py")
-    spawn("inference", inf_cmd)
+    spawn("inference", "libcamerify " .. inf_cmd)
     os.execute("sleep 1")  -- let inference.py open the detection pipe first
 
     -- BLE GATT server
@@ -146,7 +146,7 @@ local function main()
             if not alive(name) then
                 io.write("[coordinator] " .. name .. " exited — restarting\n"); io.flush()
                 led("red"); os.execute("sleep 1"); led("green")
-                if name == "inference" then spawn("inference", inf_cmd)
+                if name == "inference" then spawn("inference", "libcamerify " .. inf_cmd)
                 elseif name == "ble"   then spawn("ble", ble_cmd)
                 elseif name == "speak" then
                     spawn("speak", "bash " .. BASH_DIR .. "/speak.sh " .. PIPES.tts)
