@@ -63,8 +63,9 @@ class InferenceEngine:
                 except FileExistsError: pass
 
         # Pipes — keep write-end of detections open so BLE reader never gets EOF
-        self._det_w = open(a.detections, "w", buffering=1)
-        self._tts_w = open(a.tts, "w", buffering=1)
+        # Open with O_RDWR to avoid blocking and seekability checks
+        self._det_w = os.fdopen(os.open(a.detections, os.O_RDWR), "w")
+        self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
         self._cmd_fd = os.open(a.commands, os.O_RDONLY | os.O_NONBLOCK)
 
     # ── Settings ───────────────────────────────────────────────────────────────

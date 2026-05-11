@@ -51,10 +51,10 @@ class BLEServer:
                 try: os.mkfifo(p)
                 except FileExistsError: pass
 
-        # Pipe write ends (open with r+ to avoid blocking if no reader is ready yet)
-        # This prevents the script from hanging if inference.py isn't running.
-        self._cmd_w  = open(a.commands,  "r+", buffering=1)
-        self._tts_w  = open(a.tts,       "r+", buffering=1)
+        # Pipe write ends (open with O_RDWR to avoid blocking if no reader is ready yet)
+        # Then wrap in a standard file object for writing.
+        self._cmd_w = os.fdopen(os.open(a.commands, os.O_RDWR), "w")
+        self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
 
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
