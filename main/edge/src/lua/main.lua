@@ -64,8 +64,8 @@ local procs = {}  -- { name = pid_number }
 
 local function spawn(name, cmd)
     local pid_file = RUN_DIR .. "/" .. name .. ".pid"
-    -- Launch in background, save PID
-    os.execute(string.format("bash -c %q &", cmd .. "; echo $! > " .. pid_file))
+    -- Launch in background, save PID. Use single quotes to prevent /bin/sh from expanding $!
+    os.execute("bash -c '" .. cmd .. " & echo $! > " .. pid_file .. "' &")
     os.execute("sleep 0.15")
     local f = io.open(pid_file, "r")
     local pid = f and tonumber(f:read("*a"))
