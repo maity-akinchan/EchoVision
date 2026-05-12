@@ -43,6 +43,10 @@ class FaceRecognitionEngine(
     var lastUnrecognizedEmbedding: FloatArray? = null
     var lastUnrecognizedDirection: String = "center"
 
+    private val isProcessing = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var lastSpokenIdentity = ""
+    private var lastSpokenTime = 0L
+
     init {
         tts = TextToSpeech(context, this)
         Thread {
@@ -121,48 +125,69 @@ class FaceRecognitionEngine(
 
     // ── Image processing ──────────────────────────────────────────────────────
     fun processImage(bitmap: Bitmap, direction: String = "center") {
+        if (isProcessing.getAndSet(true)) {
+            bitmap.recycle()
+            return
+        }
+
         val image = InputImage.fromBitmap(bitmap, 0)
         faceDetector.process(image)
             .addOnSuccessListener { faces ->
-                val faceCrop = if (faces.isEmpty()) {
-                    Log.d(TAG, "No face detected by ML Kit, using full image as fallback.")
-                    bitmap
-                } else {
-                    val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
-                    cropBitmap(bitmap, face.boundingBox) ?: bitmap
-                }
-
-                val emb = getEmbedding(faceCrop)
-                if (emb == null) {
-                    Log.e(TAG, "Face recognition model is missing. Cannot process face.")
-                    speak("Face recognition model is missing.")
-                    if (faceCrop !== bitmap) faceCrop.recycle()
+                if (faces.isEmpty()) {
+                    lastSpokenIdentity = ""
+                    isProcessing.set(false)
                     bitmap.recycle()
                     return@addOnSuccessListener
                 }
 
-                val identity = recognizeFace(emb)
-                
-                if (identity == "Unrecognized") {
-                    lastUnrecognizedEmbedding = emb
-                    lastUnrecognizedDirection = direction
-                    speak("Unrecognized person $direction")
-                    Log.i(TAG, "Label: Unrecognized person $direction")
-                } else {
-                    speak("Person $identity $direction")
-                    Log.i(TAG, "Label: Person $identity $direction")
-                }
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                    try {
+                        val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
+                        val faceCrop = cropBitmap(bitmap, face.boundingBox) ?: bitmap
 
-                if (faceCrop !== bitmap) faceCrop.recycle()
-                bitmap.recycle() // Recycle original bitmap as it's no longer needed
+                        val emb = getEmbedding(faceCrop)
+                        if (emb == null) {
+                            Log.e(TAG, "Face recognition model is missing. Cannot process face.")
+                            speak("Face recognition model is missing.")
+                            return@launch
+                        }
+
+                        val identity = recognizeFace(emb)
+                        val now = System.currentTimeMillis()
+                        
+                        if (identity != lastSpokenIdentity || now - lastSpokenTime > 8000L) {
+                            if (identity == "Unrecognized") {
+                                lastUnrecognizedEmbedding = emb
+                                lastUnrecognizedDirection = direction
+                                speak("Unrecognized person $direction")
+                                Log.i(TAG, "Label: Unrecognized person $direction")
+                            } else {
+                                speak("Person $identity $direction")
+                                Log.i(TAG, "Label: Person $identity $direction")
+                            }
+                            lastSpokenIdentity = identity
+                            lastSpokenTime = now
+                        }
+
+                        if (faceCrop !== bitmap) faceCrop.recycle()
+                    } finally {
+                        bitmap.recycle()
+                        isProcessing.set(false)
+                    }
+                }
             }
-            .addOnFailureListener { Log.e(TAG, "Face detection failed", it) }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "Face detection failed", e)
+                bitmap.recycle()
+                isProcessing.set(false)
+            }
     }
 
     private fun speak(text: String) {
         if (onNativeSpeak != null) {
             onNativeSpeak.invoke(text)
-        } else if (ttsReady) {
+        }
+        if (ttsReady) {
             try {
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FaceRec")
             } catch (e: Exception) {
@@ -176,11 +201,23 @@ class FaceRecognitionEngine(
     fun speakOcr(text: String) {
         if (onNativeSpeak != null) {
             onNativeSpeak.invoke(text)
-        } else if (ttsReady) {
+        }
+        if (ttsReady) {
             try {
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "OCR")
             } catch (e: Exception) {
                 Log.e(TAG, "TTS speakOcr failed", e)
+            }
+        }
+    }
+
+    /** Speak only on Android (e.g. for events triggered by the Pi). */
+    fun speakLocal(text: String) {
+        if (ttsReady) {
+            try {
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "Local")
+            } catch (e: Exception) {
+                Log.e(TAG, "TTS speakLocal failed", e)
             }
         }
     }
@@ -232,6 +269,11 @@ class FaceRecognitionEngine(
             if (sim > maxSim && sim > 0.78f) { maxSim = sim; best = name }
         }
         return best
+    }
+
+    fun resetSceneState() {
+        lastSpokenIdentity = ""
+        lastSpokenTime = 0L
     }
 
     private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {

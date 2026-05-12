@@ -230,11 +230,27 @@ class InferenceEngine:
         if self.prev_frame is None:
             self.prev_frame = gray; return True
         delta = cv2.absdiff(self.prev_frame, gray)
-        score = float(np.sum(cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]))
+        thresh = cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]
+        score = float(np.sum(thresh)) / 255.0
+        total_pixels = gray.size
+        percentage = score / total_pixels
+        
         self.prev_frame = gray
-        if score > 8000:
+        
+        if score > 31: # Equivalent to original 8000 threshold (8000/255)
             self.last_motion = time.time()
             self.deep_sleep = False
+            
+            # Scene moved: if more than 35% of the frame changed
+            if percentage > 0.35:
+                log.info(f"Scene moved detected (change: {percentage:.2%})")
+                self._first_detection_announced = False
+                try:
+                    self._det_w.write(json.dumps({"type": "scene_moved", "change": round(percentage, 2)}) + "\n")
+                    self._det_w.flush()
+                except Exception:
+                    pass
+                    
             return True
         return False
 

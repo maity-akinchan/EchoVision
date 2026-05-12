@@ -215,6 +215,10 @@ object PiConnectionManager {
                         // BUG 2 FIX: Forward stream chunks to the stream flow for LiveStreamScreen
                         _streamChunks.value = _streamChunks.value + str
                     }
+                    "scene_moved" -> {
+                        Log.i(TAG, "Scene moved, resetting face memory")
+                        faceEngine?.resetSceneState()
+                    }
                 }
             } catch (_: Exception) {}
         }
