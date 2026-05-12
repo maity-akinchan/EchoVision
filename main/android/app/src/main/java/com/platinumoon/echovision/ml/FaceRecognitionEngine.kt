@@ -118,10 +118,17 @@ class FaceRecognitionEngine(
                 modelFile.outputStream().use { out ->
                     connection.inputStream.copyTo(out)
                 }
-                tflite = Interpreter(modelFile)
-                Log.i(TAG, "MobileFaceNet downloaded and loaded (${modelFile.length() / 1024}KB)")
+                if (modelFile.length() > 1_000_000L) {
+                    tflite = Interpreter(modelFile)
+                    Log.i(TAG, "MobileFaceNet downloaded and loaded (${modelFile.length() / 1024}KB)")
+                } else {
+                    Log.e(TAG, "Downloaded file too small (${modelFile.length()} bytes) — likely corrupt")
+                    modelFile.delete()
+                    tflite = null
+                }
             } else {
                 Log.e(TAG, "Download failed: HTTP ${connection.responseCode}")
+                tflite = null
             }
         } catch (e: Exception) {
             Log.w(TAG, "Model download failed: ${e.message} — using fallback hash embeddings")
@@ -166,7 +173,13 @@ class FaceRecognitionEngine(
                     ?: return@addOnSuccessListener
                 val faceCrop = cropBitmap(bitmap, face.boundingBox)
                 if (faceCrop != null) {
-                    val emb      = getEmbedding(faceCrop)
+                    val emb = getEmbedding(faceCrop)
+                    if (emb == null) {
+                        Log.e(TAG, "Face recognition model is missing. Cannot process face.")
+                        speak("Face recognition model is missing.")
+                        faceCrop.recycle()
+                        return@addOnSuccessListener
+                    }
                     val identity = recognizeFace(emb)
                     faceCrop.recycle()  // release face crop after embedding
 
@@ -212,35 +225,27 @@ class FaceRecognitionEngine(
         if (w > 0 && h > 0) Bitmap.createBitmap(src, x, y, w, h) else null
     } catch (e: Exception) { null }
 
-    private fun getEmbedding(bitmap: Bitmap): FloatArray {
+    private fun getEmbedding(bitmap: Bitmap): FloatArray? {
+        val tfl = tflite ?: return null
+        
         val scaled = Bitmap.createScaledBitmap(bitmap, 112, 112, false)
         val pixels = IntArray(112 * 112)
         scaled.getPixels(pixels, 0, 112, 0, 0, 112, 112)
         scaled.recycle()
 
-        if (tflite != null) {
-            val buf = ByteBuffer.allocateDirect(1 * 112 * 112 * 3 * 4).apply {
-                order(ByteOrder.nativeOrder())
-                var p = 0
-                for (i in 0 until 112) for (j in 0 until 112) {
-                    val v = pixels[p++]
-                    putFloat(((v shr 16 and 0xFF) - 127.5f) / 128f)
-                    putFloat(((v shr 8  and 0xFF) - 127.5f) / 128f)
-                    putFloat(((v        and 0xFF) - 127.5f) / 128f)
-                }
+        val buf = ByteBuffer.allocateDirect(1 * 112 * 112 * 3 * 4).apply {
+            order(ByteOrder.nativeOrder())
+            var p = 0
+            for (i in 0 until 112) for (j in 0 until 112) {
+                val v = pixels[p++]
+                putFloat(((v shr 16 and 0xFF) - 127.5f) / 128f)
+                putFloat(((v shr 8  and 0xFF) - 127.5f) / 128f)
+                putFloat(((v        and 0xFF) - 127.5f) / 128f)
             }
-            val out = Array(1) { FloatArray(192) }
-            tflite!!.run(buf, out)
-            return normalize(out[0])
         }
-
-        // Fallback: simple color-histogram embedding (192-d)
-        val emb = FloatArray(192)
-        var r = 0f; var g = 0f; var b = 0f
-        for (v in pixels) { r += (v shr 16 and 0xFF); g += (v shr 8 and 0xFF); b += (v and 0xFF) }
-        emb[0] = r / pixels.size; emb[1] = g / pixels.size; emb[2] = b / pixels.size
-        for (i in 3 until 192) emb[i] = emb[i % 3] * (1f - i * 0.004f)
-        return normalize(emb)
+        val out = Array(1) { FloatArray(192) }
+        tfl.run(buf, out)
+        return normalize(out[0])
     }
 
     private fun normalize(v: FloatArray): FloatArray {

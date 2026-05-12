@@ -168,5 +168,12 @@ if __name__ == "__main__":
         iface = wait_for_p2p()
         if iface:
             send_image(iface)
-        while get_p2p_iface():
+        
+        p2p_iface = get_p2p_iface()
+        if p2p_iface:
+            # If we are using a real P2P interface, wait for it to go down
+            while get_p2p_iface():
+                time.sleep(1)
+        else:
+            # On hotspot/shared Wi-Fi fallback, wait a bit before checking again
             time.sleep(1)

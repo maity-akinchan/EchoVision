@@ -32,6 +32,7 @@ class P2pManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverJob: Job? = null
+    private var currentServerSocket: ServerSocket? = null
 
     // ── HMAC token validation ─────────────────────────────────────────────────
     private suspend fun verifyToken(received: ByteArray): Boolean {
@@ -57,7 +58,7 @@ class P2pManager(private val context: Context) {
     // ── Start TCP server for face recognition ────────────────────────────────
     fun startGroupAndReceiveImage(onImageReceived: (Bitmap) -> Unit) {
         // Cancel any previous server that is still running
-        serverJob?.cancel()
+        cancel()
         serverJob = scope.launch {
             receiveImageTcp { bitmap ->
                 onImageReceived(bitmap)
@@ -67,7 +68,7 @@ class P2pManager(private val context: Context) {
 
     // ── Start TCP server for OCR frame ───────────────────────────────────────
     fun startOcrReceiver(onImageReceived: (Bitmap) -> Unit) {
-        serverJob?.cancel()
+        cancel()
         serverJob = scope.launch {
             receiveImageTcp { bitmap ->
                 onImageReceived(bitmap)
@@ -83,6 +84,7 @@ class P2pManager(private val context: Context) {
                 reuseAddress = true
                 soTimeout = 30_000  // wait up to 30s for the Pi to connect
             }
+            currentServerSocket = serverSocket
             serverSocket.use { srv ->
                 Log.d(TAG, "TCP server listening on :$PORT")
                 try {
@@ -143,6 +145,12 @@ class P2pManager(private val context: Context) {
             }
         } catch (e: CancellationException) {
             throw e  // propagate cancellation
+        } catch (e: java.net.SocketException) {
+            if (e.message?.contains("closed", ignoreCase = true) == true) {
+                Log.d(TAG, "TCP server cancelled / socket closed")
+            } else {
+                Log.e(TAG, "TCP server socket error: ${e.message}")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "TCP server error: ${e.message}")
         }
@@ -151,5 +159,11 @@ class P2pManager(private val context: Context) {
     fun cancel() {
         serverJob?.cancel()
         serverJob = null
+        try {
+            currentServerSocket?.close()
+        } catch (e: Exception) {
+            // Ignore
+        }
+        currentServerSocket = null
     }
 }
