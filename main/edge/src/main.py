@@ -432,9 +432,11 @@ class InferenceEngineProcess:
             self.prev_frame = gray
             return True
         delta = cv2.absdiff(self.prev_frame, gray)
-        score = float(np.sum(cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]))
+        # Optimized: Use cv2.countNonZero instead of np.sum for faster pixel counting.
+        # Threshold adjusted from 8000 (255 * pixel_count) to 31 (direct pixel count).
+        score = cv2.countNonZero(cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1])
         self.prev_frame = gray
-        if score > 8000:
+        if score > 31:
             self.last_motion_time = time.time()
             if self.deep_sleep_active:
                 self.deep_sleep_active = False
@@ -460,13 +462,25 @@ class InferenceEngineProcess:
         boxes_q  = self.output_details[0]["quantization_parameters"]
         scores_q = self.output_details[1]["quantization_parameters"]
 
-        boxes_dq  = self.dequantize(boxes_raw,  boxes_q)[0]   # [8400, 4]
-        scores_dq = self.dequantize(scores_raw, scores_q)[0]  # [8400]
-        class_ids = class_idx_raw[0].astype(np.int32)          # [8400]  — no dequantize
+        # Optimized: Filter detections in the quantized domain before dequantization.
+        # This avoids dequantizing all 8400 boxes/scores, saving significant CPU cycles.
+        s_scale = scores_q.get("scales", [scores_q.get("scale", 1.0)])[0]
+        s_zero  = scores_q.get("zero_points", [scores_q.get("zero_point", 0)])[0]
+        raw_threshold = int(np.ceil(0.45 / s_scale + s_zero))
+        indices = np.where(scores_raw[0] >= raw_threshold)[0]
+
+        if len(indices) == 0:
+            return []
+
+        # Dequantize ONLY the filtered candidates
+        boxes_dq  = self.dequantize(boxes_raw[0, indices],  boxes_q)
+        scores_dq = self.dequantize(scores_raw[0, indices], scores_q)
+        class_ids = class_idx_raw[0, indices].astype(np.int32)
 
         detections = []
-        for i in range(len(scores_dq)):
+        for i in range(len(indices)):
             score = float(scores_dq[i])
+            # Secondary check with float threshold to ensure strict adherence
             if score < 0.45:
                 continue
 
