@@ -105,6 +105,13 @@ object PiConnectionManager {
                     val lang  = prefs.language.firstOrNull() ?: "en"
                     sendCommand("""{"action":"set_language","language":"$lang"}""")
 
+                    // Send local IP address for streaming fallback
+                    val ip = getLocalIpAddress()
+                    if (ip != null) {
+                        Log.i(TAG, "Sending local IP to Pi: $ip")
+                        sendCommand("""{"action":"update_settings","data":{"stream_host":"$ip"}}""")
+                    }
+
                     // Launch observers
                     val j1 = launch { observeTrigger(peri) }
                     val j2 = launch { observeTx(peri) }
@@ -286,6 +293,29 @@ object PiConnectionManager {
             val ch = NotificationChannel(CHANNEL_ID, "EchoVision Alerts", NotificationManager.IMPORTANCE_LOW)
             (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         }
+    }
+
+    private fun getLocalIpAddress(): String? {
+        try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                val addresses = iface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val addr = addresses.nextElement()
+                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
+                        val ip = addr.hostAddress
+                        // Prefer Wi-Fi or P2P interfaces to avoid mobile data IPs
+                        if (iface.name.contains("wlan") || iface.name.contains("p2p")) {
+                            return ip
+                        }
+                    }
+                }
+            }
+        } catch (ex: Exception) {
+            Log.e(TAG, "Failed to get local IP: ${ex.message}")
+        }
+        return null
     }
 
     private const val CHANNEL_ID         = "echovision_channel"

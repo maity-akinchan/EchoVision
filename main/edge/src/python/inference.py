@@ -505,7 +505,7 @@ class InferenceEngine:
             log.info(f"Connecting to stream receiver at {host}:{port}…")
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(5.0)
+                sock.settimeout(1.0)
                 sock.connect((host, port))
                 self._stream_sock = sock
                 log.info(f"Stream connected to {host}:{port}")

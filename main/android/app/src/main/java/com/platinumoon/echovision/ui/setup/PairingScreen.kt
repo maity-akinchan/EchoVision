@@ -119,7 +119,7 @@ fun PairingScreen(onPaired: () -> Unit) {
                     contentDescription = "Pairing QR code",
                     modifier = Modifier.fillMaxSize().padding(8.dp)
                 )
-            
+            }
         } else {
             Box(
                 modifier = Modifier.size(260.dp).background(androidx.compose.ui.graphics.Color.DarkGray, RoundedCornerShape(16.dp)),
@@ -193,13 +193,13 @@ fun PairingScreen(onPaired: () -> Unit) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-private fun generateSecret(): String {
+fun generateSecret(): String {
     val bytes = ByteArray(32)
     SecureRandom().nextBytes(bytes)
     return bytes.joinToString("") { "%02x".format(it) }
 }
 
-private fun buildQrBitmap(secret: String, deviceId: String): Bitmap? {
+fun buildQrBitmap(secret: String, deviceId: String): Bitmap? {
     return try {
         val payload = JSONObject().apply {
             put("s",  secret)

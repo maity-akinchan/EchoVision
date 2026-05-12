@@ -211,11 +211,31 @@ class BLEServer:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
-        # Wait for any stale advertisement from a previous ble_server.py to
-        # auto-deregister.  When the old process dies its D-Bus connection drops
-        # and bluetoothd removes the orphaned advertisement object.
-        log.info("Waiting 5s for stale BLE advertisements to clear…")
-        await asyncio.sleep(5.0)
+        # Power-cycle the BT adapter to clear stale advertisements left by a
+        # previously killed ble_server.py.
+        #
+        # Why not systemctl restart bluetooth?
+        #   → That kills bluetoothd entirely, which also kills bt_manager's
+        #     D-Bus connection and bt-agent. Cascade failure.
+        #
+        # Why not just wait?
+        #   → Some BlueZ versions don't auto-clean orphaned advertisements
+        #     when the registering D-Bus client dies.
+        #
+        # bluetoothctl power off/on cycles the adapter only — bluetoothd stays
+        # alive, bt_manager's agent survives, but all advertisements are cleared.
+        import subprocess
+        log.info("Power-cycling BT adapter to clear stale advertisements…")
+        for cmd in (
+            ["bluetoothctl", "power", "off"],
+            ["bluetoothctl", "power", "on"],
+        ):
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=10)
+            except Exception as e:
+                log.debug(f"bluetoothctl {cmd[-1]}: {e}")
+            await asyncio.sleep(2.0) # Increased from 1.5
+        await asyncio.sleep(5.0)  # Increased from 2.0 to let adapter fully re-register interfaces
 
 
         # Retry server.start() up to 3 times with back-off — DBus may need a moment

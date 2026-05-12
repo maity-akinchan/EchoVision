@@ -7,7 +7,7 @@ ZERO pip deps — uses Python stdlib only:
   socket, hmac, hashlib, struct, os, time, logging
   Interface discovery via /proc/net/dev (replaces netifaces — no compilation).
 """
-import hashlib, hmac, logging, os, socket, struct, time
+import hashlib, hmac, json, logging, os, socket, struct, time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [p2p_bridge] %(message)s")
 log = logging.getLogger("p2p_bridge")
@@ -19,13 +19,15 @@ PORT           = 8988
 CONNECT_RETRIES = 3
 
 
-def load_secret() -> bytes:
-    try:
-        with open(SECRET_FILE) as f:
-            return bytes.fromhex(f.read().strip())
-    except Exception:
-        log.error("Device secret missing — run qr_pairing.py first")
         return b"\x00" * 32
+
+def load_settings() -> dict:
+    settings_file = os.path.join(CONFIG_DIR, "settings.json")
+    try:
+        with open(settings_file) as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 
 def make_token(secret: bytes) -> bytes:
@@ -86,16 +88,18 @@ def get_go_ip(iface: str) -> str:
     return "192.168.49.1"
 
 
-def wait_for_p2p(timeout: float = 60.0) -> str | None:
-    log.info("Waiting for Wi-Fi Direct interface…")
+    log.info("Waiting for Wi-Fi Direct interface (or wlan0 fallback)…")
     deadline = time.time() + timeout
     while time.time() < deadline:
         iface = get_p2p_iface()
+        if not iface:
+            iface = "wlan0" # Fallback to default wifi interface
+            
         if iface and get_p2p_ip(iface):
-            log.info(f"P2P interface up: {iface}")
+            log.info(f"Using interface: {iface}")
             return iface
         time.sleep(1)
-    log.error("P2P interface did not appear in time")
+    log.error("No valid network interface appeared in time")
     return None
 
 
@@ -112,7 +116,13 @@ def send_image(iface: str) -> bool:
 
     secret = load_secret()
     token  = make_token(secret)
-    go_ip  = get_go_ip(iface)
+    
+    # Use Android IP from settings if available (sent via BLE), else fallback to gateway IP
+    settings = load_settings()
+    go_ip = settings.get("stream_host")
+    if not go_ip:
+        go_ip = get_go_ip(iface)
+        
     log.info(f"Sending crop to {go_ip}:{PORT}")
 
     delay = 1.0
