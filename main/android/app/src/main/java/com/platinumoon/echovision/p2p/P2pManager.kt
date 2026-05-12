@@ -121,9 +121,46 @@ class P2pManager(private val context: Context) {
                         out.flush()
                         Log.i(TAG, "HMAC token verified ✓")
 
-                        // ── Read 4-byte big-endian length prefix ─────────────
+                        // ── Read 4-byte big-endian header length ─────────────
+                        val headLenBuf = ByteArray(4)
+                        var hRead = 0
+                        while (hRead < 4) {
+                            val n = inp.read(headLenBuf, hRead, 4 - hRead)
+                            if (n == -1) return
+                            hRead += n
+                        }
+                        val headLen = ((headLenBuf[0].toInt() and 0xFF) shl 24) or
+                                      ((headLenBuf[1].toInt() and 0xFF) shl 16) or
+                                      ((headLenBuf[2].toInt() and 0xFF) shl 8)  or
+                                       (headLenBuf[3].toInt() and 0xFF)
+
+                        // ── Read header bytes ────────────────────────────────
+                        val headBuf = ByteArray(headLen)
+                        var pos = 0
+                        while (pos < headLen) {
+                            val n = inp.read(headBuf, pos, headLen - pos)
+                            if (n == -1) return
+                            pos += n
+                        }
+                        val headerStr = String(headBuf, Charsets.UTF_8)
+                        val headerObj = org.json.JSONObject(headerStr)
+                        val ts = headerObj.optLong("ts", 0L)
+
+                        // Check TTL!
+                        val now = System.currentTimeMillis() / 1000
+                        if (now - ts > 5) { // 5 seconds TTL
+                            Log.w(TAG, "Image TTL expired ($ts vs $now), dropping")
+                            return
+                        }
+
+                        // ── Read 4-byte big-endian image length ─────────────
                         val lenBuf = ByteArray(4)
-                        inp.read(lenBuf)
+                        var lRead = 0
+                        while (lRead < 4) {
+                            val n = inp.read(lenBuf, lRead, 4 - lRead)
+                            if (n == -1) return
+                            lRead += n
+                        }
                         val imageLen = ((lenBuf[0].toInt() and 0xFF) shl 24) or
                                        ((lenBuf[1].toInt() and 0xFF) shl 16) or
                                        ((lenBuf[2].toInt() and 0xFF) shl 8)  or

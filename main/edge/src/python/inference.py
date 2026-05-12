@@ -528,24 +528,13 @@ class InferenceEngine:
                     self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
 
     def _save_person_crop(self, frame, det):
-        """Save a crop of the detected person for P2P transfer to Android.
-        We take the upper part of the person's bounding box where the face is likely to be.
-        """
+        """Save a crop of the detected person for P2P transfer to Android."""
         try:
             h_f, w_f = frame.shape[:2]
             box = det["box"]
             y1, x1, y2, x2 = int(box[0]*h_f), int(box[1]*w_f), int(box[2]*h_f), int(box[3]*w_f)
+            crop = frame[max(0,y1):y2, max(0,x1):x2]
             
-            # The face is usually in the top 40% of the person's bounding box.
-            # Cropping just the upper part makes the face larger in the crop!
-            h = y2 - y1
-            y2_upper = y1 + int(h * 0.4)
-            
-            if (y2_upper - y1) >= 32 and (x2 - x1) >= 32:
-                crop = frame[max(0, y1):min(h_f, y2_upper), max(0, x1):min(w_f, x2)]
-            else:
-                crop = frame[max(0, y1):y2, max(0, x1):x2]
-                
             if crop.size == 0:
                 return
             crop_dir = "/tmp/echovision"

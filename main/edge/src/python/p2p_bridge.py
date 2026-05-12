@@ -144,8 +144,10 @@ def send_image(iface: str) -> bool:
                     log.error("HMAC rejected by Android"); return False
                 with open(fpath, "rb") as img:
                     data = img.read()
-                s.sendall(struct.pack(">I", len(data)) + data)
-                log.info(f"Sent {len(data)} bytes (attempt {attempt})")
+                
+                header = json.dumps({"ts": int(time.time())}).encode()
+                s.sendall(struct.pack(">I", len(header)) + header + struct.pack(">I", len(data)) + data)
+                log.info(f"Sent {len(data)} bytes with header (attempt {attempt})")
             # Cleanup
             for p in (fpath, CROP_PATH_FILE):
                 try: os.unlink(p)

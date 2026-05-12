@@ -16,6 +16,7 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.Locale
 import kotlin.math.sqrt
+import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +48,7 @@ class FaceRecognitionEngine(
     var lastUnrecognizedDirection: String = "center"
 
     private val isProcessing = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var processingJob: kotlinx.coroutines.Job? = null
     private var lastSpokenIdentity = ""
     private var lastSpokenTime = 0L
 
@@ -143,58 +145,73 @@ class FaceRecognitionEngine(
             }
         }
 
-        val image = InputImage.fromBitmap(processedBitmap, 0)
-        faceDetector.process(image)
-            .addOnSuccessListener { faces ->
-                Log.i(TAG, "Face detection success: found ${faces.size} faces")
+        processingJob?.cancel()
+        processingJob = CoroutineScope(Dispatchers.Default).launch {
+            var upperPart: Bitmap? = null
+            try {
+                // 1. Try to find face in the UPPER part (top 50%)
+                val upperH = (processedBitmap.height * 0.5).toInt()
+                var faces: List<com.google.mlkit.vision.face.Face> = emptyList()
+                var usedBitmap = processedBitmap
+                
+                if (upperH >= 32) {
+                    upperPart = Bitmap.createBitmap(processedBitmap, 0, 0, processedBitmap.width, upperH)
+                    val imageUpper = InputImage.fromBitmap(upperPart, 0)
+                    faces = Tasks.await(faceDetector.process(imageUpper))
+                    Log.i(TAG, "Upper part face detection: found ${faces.size} faces")
+                    usedBitmap = upperPart
+                }
+                
+                // 2. Fallback to complete image if not found or upper part too small
+                if (faces.isEmpty()) {
+                    Log.i(TAG, "No faces in upper part (or too small), trying complete image...")
+                    val imageFull = InputImage.fromBitmap(processedBitmap, 0)
+                    faces = Tasks.await(faceDetector.process(imageFull))
+                    Log.i(TAG, "Complete image face detection: found ${faces.size} faces")
+                    usedBitmap = processedBitmap
+                }
+                
                 if (faces.isEmpty()) {
                     lastSpokenIdentity = ""
-                    isProcessing.set(false)
-                    processedBitmap.recycle()
-                    return@addOnSuccessListener
+                    return@launch
                 }
 
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-                    try {
-                        val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
-                        val faceCrop = cropBitmap(processedBitmap, face.boundingBox) ?: processedBitmap
+                val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
+                val faceCrop = cropBitmap(usedBitmap, face.boundingBox) ?: usedBitmap
 
-                        val emb = getEmbedding(faceCrop)
-                        if (emb == null) {
-                            Log.e(TAG, "Face recognition model is missing. Cannot process face.")
-                            speak("Face recognition model is missing.")
-                            return@launch
-                        }
+                val emb = getEmbedding(faceCrop)
+                if (emb == null) {
+                    Log.e(TAG, "Face recognition model is missing. Cannot process face.")
+                    speak("Face recognition model is missing.")
+                    return@launch
+                }
 
-                        val identity = recognizeFace(emb)
-                        val now = System.currentTimeMillis()
-                        
-                        if (identity != lastSpokenIdentity || now - lastSpokenTime > 8000L) {
-                            if (identity == "Unrecognized") {
-                                lastUnrecognizedEmbedding = emb
-                                lastUnrecognizedDirection = direction
-                                speak("Unrecognized person $direction")
-                                Log.i(TAG, "Label: Unrecognized person $direction")
-                            } else {
-                                speak("Person $identity $direction")
-                                Log.i(TAG, "Label: Person $identity $direction")
-                            }
-                            lastSpokenIdentity = identity
-                            lastSpokenTime = now
-                        }
-
-                        if (faceCrop !== processedBitmap) faceCrop.recycle()
-                    } finally {
-                        processedBitmap.recycle()
-                        isProcessing.set(false)
+                val identity = recognizeFace(emb)
+                val now = System.currentTimeMillis()
+                
+                if (identity != lastSpokenIdentity || now - lastSpokenTime > 8000L) {
+                    if (identity == "Unrecognized") {
+                        lastUnrecognizedEmbedding = emb
+                        lastUnrecognizedDirection = direction
+                        speak("Unrecognized person $direction")
+                        Log.i(TAG, "Label: Unrecognized person $direction")
+                    } else {
+                        speak("Person $identity $direction")
+                        Log.i(TAG, "Label: Person $identity $direction")
                     }
+                    lastSpokenIdentity = identity
+                    lastSpokenTime = now
                 }
-            }
-            .addOnFailureListener { e ->
-                Log.e(TAG, "Face detection failed", e)
+
+                if (faceCrop !== usedBitmap && faceCrop !== processedBitmap) faceCrop.recycle()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in processImage coroutine", e)
+            } finally {
+                upperPart?.recycle()
                 processedBitmap.recycle()
                 isProcessing.set(false)
             }
+        }
     }
 
     private fun speak(text: String) {
@@ -288,6 +305,8 @@ class FaceRecognitionEngine(
     fun resetSceneState() {
         lastSpokenIdentity = ""
         lastSpokenTime = 0L
+        processingJob?.cancel()
+        Log.i(TAG, "Scene reset: cancelled pending face recognition")
     }
 
     private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
