@@ -63,8 +63,9 @@ object PiConnectionManager {
         appContext = context.applicationContext
         if (p2pManager == null) {
             p2pManager = P2pManager(context.applicationContext)
-            faceEngine = FaceRecognitionEngine(context.applicationContext)
-        }
+            faceEngine = FaceRecognitionEngine(context.applicationContext) { text ->
+                sendTtsCommand(text)
+            }
         createNotificationChannel(context)
     }
 
@@ -243,6 +244,9 @@ object PiConnectionManager {
             }
         }
     }
+
+    fun sendTtsCommand(text: String) =
+        sendCommand("""{"action":"tts","text":"$text"}""")
 
     fun sendCalibrationCommand(target: String) =
         sendCommand("""{"action":"recalibrate","target":"$target"}""")

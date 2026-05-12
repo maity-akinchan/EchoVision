@@ -155,6 +155,12 @@ class BLEServer:
                 elif action in ("recalibrate", "reset_motion_baseline", "set_language"):
                     self._cmd_w.write(json.dumps(cmd) + "\n"); self._cmd_w.flush()
 
+                elif action == "tts":
+                    text = cmd.get("text", "")
+                    if text:
+                        self._tts_w.write(text + "\n")
+                        self._tts_w.flush()
+
                 elif action == "ota_ready":
                     # Write OTA signal file; main.lua will exit 42 and bootstrap.sh applies
                     sig = os.path.join(self.a.config, "ota_signal.json")

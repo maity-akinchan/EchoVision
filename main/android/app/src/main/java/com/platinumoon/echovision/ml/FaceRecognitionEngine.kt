@@ -21,7 +21,8 @@ private const val TAG = "FaceRecognitionEngine"
 
 class FaceRecognitionEngine(
     private val context: Context,
-    initialLocale: Locale = Locale.US
+    initialLocale: Locale = Locale.US,
+    private val onNativeSpeak: ((String) -> Unit)? = null
 ) : TextToSpeech.OnInitListener {
 
     private val prefs  = context.getSharedPreferences("registered_faces", Context.MODE_PRIVATE)
@@ -145,9 +146,11 @@ class FaceRecognitionEngine(
                 if (identity == "Unrecognized") {
                     lastUnrecognizedEmbedding = emb
                     lastUnrecognizedDirection = direction
-                    speak("Unrecognized person detected to the $direction.")
+                    speak("Unrecognized person $direction")
+                    Log.i(TAG, "Label: Unrecognized person $direction")
                 } else {
-                    speak("$identity recognized.")
+                    speak("Person $identity $direction")
+                    Log.i(TAG, "Label: Person $identity $direction")
                 }
 
                 if (faceCrop !== bitmap) faceCrop.recycle()
@@ -157,7 +160,9 @@ class FaceRecognitionEngine(
     }
 
     private fun speak(text: String) {
-        if (ttsReady) {
+        if (onNativeSpeak != null) {
+            onNativeSpeak.invoke(text)
+        } else if (ttsReady) {
             try {
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FaceRec")
             } catch (e: Exception) {
@@ -169,7 +174,9 @@ class FaceRecognitionEngine(
 
     /** Speak OCR-read text aloud. Called from PiConnectionManager when OCR result arrives. */
     fun speakOcr(text: String) {
-        if (ttsReady) {
+        if (onNativeSpeak != null) {
+            onNativeSpeak.invoke(text)
+        } else if (ttsReady) {
             try {
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "OCR")
             } catch (e: Exception) {
