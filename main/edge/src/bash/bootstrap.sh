@@ -79,42 +79,94 @@ apply_ota() {
     return 0
 }
 
-# ── Main watchdog loop ────────────────────────────────────────────────────────
+# ── Main execution ────────────────────────────────────────────────────────────
 mkdir -p "$CONFIG_DIR"
 log "EchoVision bootstrap starting (edge dir: $EDGE_DIR)"
 
-cleanup() {
-    log "Received shutdown signal — terminating coordinator"
-    kill "$LUA_PID" 2>/dev/null || true
-    # Kill any background children (inference, ble, speak) that Lua spawned
-    for pid_file in /tmp/echovision/*.pid; do
-        [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
+# ── Clean previous state ──────────────────────────────────────────────────────
+log "Cleaning previous state..."
+pkill -f "inference.py" || true
+pkill -f "ble_server.py" || true
+pkill -f "bt_manager.py" || true
+pkill -f "speak.sh" || true
+rm -rf /tmp/echovision
+mkdir -p /tmp/echovision
+
+# ── Create named pipes ────────────────────────────────────────────────────────
+log "Creating named pipes..."
+mkfifo /tmp/echovision/detections.pipe 2>/dev/null || true
+mkfifo /tmp/echovision/commands.pipe 2>/dev/null || true
+mkfifo /tmp/echovision/tts.pipe 2>/dev/null || true
+
+# ── Define paths ──────────────────────────────────────────────────────────────
+PY_DIR="$EDGE_DIR/src/python"
+BASH_DIR="$EDGE_DIR/src/bash"
+VENV_PY="$HOME/.venv/echovision/bin/python3"
+
+# ── Start components ──────────────────────────────────────────────────────────
+log "Starting components..."
+
+# 1. BT Manager
+$VENV_PY "$PY_DIR/bt_manager.py" &
+BT_PID=$!
+log "Started bt_manager.py (PID: $BT_PID)"
+
+# 2. Speak daemon
+bash "$BASH_DIR/speak.sh" /tmp/echovision/tts.pipe &
+SPEAK_PID=$!
+log "Started speak.sh (PID: $SPEAK_PID)"
+
+# 3. Inference engine (requires libcamerify for camera access)
+libcamerify $VENV_PY "$PY_DIR/inference.py" \
+    --detections /tmp/echovision/detections.pipe \
+    --commands /tmp/echovision/commands.pipe \
+    --tts /tmp/echovision/tts.pipe \
+    --config "$CONFIG_DIR" \
+    --pairing /tmp/echovision/pairing.trigger &
+INF_PID=$!
+log "Started inference.py (PID: $INF_PID)"
+
+# 4. BLE Server
+$VENV_PY "$PY_DIR/ble_server.py" \
+    --detections /tmp/echovision/detections.pipe \
+    --commands /tmp/echovision/commands.pipe \
+    --tts /tmp/echovision/tts.pipe \
+    --config "$CONFIG_DIR" \
+    --pairing /tmp/echovision/pairing.trigger &
+BLE_PID=$!
+log "Started ble_server.py (PID: $BLE_PID)"
+
+# ── OTA Signal Monitor ────────────────────────────────────────────────────────
+(
+    while true; do
+        if [ -f "$CONFIG_DIR/ota_signal.json" ]; then
+            log "OTA signal detected!"
+            rm -f "$CONFIG_DIR/ota_signal.json"
+            kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID 2>/dev/null || true
+            exit 42
+        fi
+        sleep 5
     done
+) &
+OTA_PID=$!
+
+cleanup() {
+    log "Received shutdown signal — terminating all components"
+    kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID $OTA_PID 2>/dev/null || true
     exit 0
 }
 trap cleanup SIGINT SIGTERM
 
-while true; do
-    lua5.4 "$LUA_MAIN" &
-    LUA_PID=$!
-    
-    # Wait for Lua to finish. If a signal arrives, wait is interrupted and trap runs.
-    wait "$LUA_PID" || true
-    # wait does not return the exit code if interrupted, but we can get it by wait again or from the variable if it exited naturally
-    # Actually, we can just get the exit code from a non-interrupted wait:
-    wait "$LUA_PID" 2>/dev/null
-    EXIT_CODE=$?
+log "All components started. Waiting for execution..."
 
-    if [ "$EXIT_CODE" -eq 42 ]; then
-        log "OTA requested — applying update"
-        apply_ota || log "OTA apply failed — continuing with current version"
-        log "Restarting after OTA"
-        sleep 2
-    elif [ "$EXIT_CODE" -eq 0 ]; then
-        log "Clean exit — stopping"
-        break
-    else
-        log "main.lua crashed (exit $EXIT_CODE) — restarting in 5s"
-        sleep 5 & wait $!
-    fi
-done
+# Wait for components. If OTA requested (exit 42), handle it.
+wait $BT_PID $SPEAK_PID $INF_PID $BLE_PID || true
+
+# If we reach here, check if it was an OTA exit from the subshell
+if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ $? -eq 42 ]; then
+    log "OTA requested — applying update"
+    apply_ota || log "OTA apply failed — continuing"
+    log "Restarting after OTA"
+    sleep 2
+    exec "$0" "$@" # Restart bootstrap
+fi

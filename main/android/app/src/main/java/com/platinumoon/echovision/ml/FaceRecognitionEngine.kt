@@ -123,32 +123,35 @@ class FaceRecognitionEngine(
         val image = InputImage.fromBitmap(bitmap, 0)
         faceDetector.process(image)
             .addOnSuccessListener { faces ->
-                if (faces.isEmpty()) {
-                    Log.d(TAG, "No face in crop")
+                val faceCrop = if (faces.isEmpty()) {
+                    Log.d(TAG, "No face detected by ML Kit, using full image as fallback.")
+                    bitmap
+                } else {
+                    val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
+                    cropBitmap(bitmap, face.boundingBox) ?: bitmap
+                }
+
+                val emb = getEmbedding(faceCrop)
+                if (emb == null) {
+                    Log.e(TAG, "Face recognition model is missing. Cannot process face.")
+                    speak("Face recognition model is missing.")
+                    if (faceCrop !== bitmap) faceCrop.recycle()
+                    bitmap.recycle()
                     return@addOnSuccessListener
                 }
-                val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                    ?: return@addOnSuccessListener
-                val faceCrop = cropBitmap(bitmap, face.boundingBox)
-                if (faceCrop != null) {
-                    val emb = getEmbedding(faceCrop)
-                    if (emb == null) {
-                        Log.e(TAG, "Face recognition model is missing. Cannot process face.")
-                        speak("Face recognition model is missing.")
-                        faceCrop.recycle()
-                        return@addOnSuccessListener
-                    }
-                    val identity = recognizeFace(emb)
-                    faceCrop.recycle()  // release face crop after embedding
 
-                    if (identity == "Unrecognized") {
-                        lastUnrecognizedEmbedding = emb
-                        lastUnrecognizedDirection = direction
-                        speak("Unrecognized person detected to the $direction.")
-                    } else {
-                        speak("$identity recognized.")
-                    }
+                val identity = recognizeFace(emb)
+                
+                if (identity == "Unrecognized") {
+                    lastUnrecognizedEmbedding = emb
+                    lastUnrecognizedDirection = direction
+                    speak("Unrecognized person detected to the $direction.")
+                } else {
+                    speak("$identity recognized.")
                 }
+
+                if (faceCrop !== bitmap) faceCrop.recycle()
+                bitmap.recycle() // Recycle original bitmap as it's no longer needed
             }
             .addOnFailureListener { Log.e(TAG, "Face detection failed", it) }
     }
