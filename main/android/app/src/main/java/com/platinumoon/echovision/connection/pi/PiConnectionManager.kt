@@ -216,7 +216,9 @@ object PiConnectionManager {
                         _streamChunks.value = _streamChunks.value + str
                     }
                     "scene_moved" -> {
-                        Log.i(TAG, "Scene moved, resetting face memory")
+                        val sceneId = obj.optInt("scene_id", -1)
+                        val score = obj.optDouble("scene_score", 0.0)
+                        Log.i(TAG, "Scene moved #$sceneId (score: $score), resetting face memory")
                         faceEngine?.resetSceneState()
                     }
                 }

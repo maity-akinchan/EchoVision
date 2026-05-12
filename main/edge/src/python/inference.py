@@ -9,7 +9,8 @@ Deps (ALL zero compilation):
   python3-gpiozero     — APT system package (apt: zero compilation)
   python3-lgpio        — APT system package (backend for gpiozero)
 """
-import argparse, base64, cv2, gc, json, logging, os, select, time
+import argparse, base64, cv2, gc, json, logging, os, select, time, threading, subprocess
+from collections import deque
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
 
@@ -23,6 +24,13 @@ DEFAULT = dict(
     inference_model="yolox", inference_delay=0.05, volume=50,
     inference_running=True, silence_timer_duration=5.0,
     language="en", deep_sleep_threshold=30.0, live_stream=False,
+    motion_threshold=0.01,
+    scene_change_threshold=0.35,
+    scene_change_cooldown=5.0,
+    baseline_update_interval=10.0,
+    motion_res_width=160,
+    motion_res_height=90,
+    consecutive_frames_required=3,
 )
 
 # High-priority COCO classes that bypass silence timer
@@ -84,6 +92,37 @@ class InferenceEngine:
         self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
         self._cmd_fd = os.open(a.commands, os.O_RDONLY | os.O_NONBLOCK)
 
+        # Camera Pipeline (Threaded acquisition)
+        self._frame_buffer = deque(maxlen=1)
+        self._cam_running = True
+        self._cam_thread = threading.Thread(target=self._camera_worker, daemon=True)
+        self._cam_thread.start()
+
+        # Scene Understanding state
+        self.scene_baseline_frame = None
+        self.consecutive_scene_frames = 0
+        self.scene_id = 0
+        self.last_scene_change = 0.0
+
+    def _camera_worker(self):
+        """Dedicated camera acquisition thread."""
+        log.info("Camera worker thread started")
+        while self._cam_running:
+            try:
+                ret, frame = self.cap.read()
+                if ret and frame is not None and frame.size > 0:
+                    self._frame_buffer.append(frame)
+                else:
+                    time.sleep(0.01)
+            except cv2.error as e:
+                log.warning(f"cap.read() cv2.error in worker: {e}")
+                self._reinit_camera()
+                time.sleep(0.5)
+            except Exception as e:
+                log.warning(f"Camera worker error: {e}")
+                time.sleep(0.1)
+        log.info("Camera worker thread stopped")
+
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
         try:
@@ -129,7 +168,10 @@ class InferenceEngine:
 
     def _set_vol(self, v):
         self._save({"volume": v})
-        os.system(f"amixer -q sset PCM {v}% 2>/dev/null")
+        try:
+            subprocess.run(["amixer", "-q", "sset", "PCM", f"{v}%"], check=False)
+        except Exception as e:
+            log.warning(f"Failed to set volume: {e}")
 
     def _trigger_pair(self):
         """Physical button press: trigger a full BT reset so any device can pair fresh."""
@@ -225,34 +267,95 @@ class InferenceEngine:
             log.error(f"OCR capture error: {e}")
 
     # ── Motion ─────────────────────────────────────────────────────────────────
+    def _ssim(self, img1, img2):
+        """Compute structural similarity index between two images."""
+        C1 = 6.5025
+        C2 = 58.5225
+        
+        img1 = img1.astype(np.float64)
+        img2 = img2.astype(np.float64)
+        
+        mu1 = cv2.GaussianBlur(img1, (11, 11), 1.5)
+        mu2 = cv2.GaussianBlur(img2, (11, 11), 1.5)
+        
+        mu1_sq = mu1**2
+        mu2_sq = mu2**2
+        mu1_mu2 = mu1 * mu2
+        
+        sigma1_sq = cv2.GaussianBlur(img1**2, (11, 11), 1.5) - mu1_sq
+        sigma2_sq = cv2.GaussianBlur(img2**2, (11, 11), 1.5) - mu2_sq
+        sigma12 = cv2.GaussianBlur(img1 * img2, (11, 11), 1.5) - mu1_mu2
+        
+        ssim_map = ((2 * mu1_mu2 + C1) * (2 * sigma12 + C2)) / ((mu1_sq + mu2_sq + C1) * (sigma1_sq + sigma2_sq + C2))
+        return np.mean(ssim_map)
+
     def _motion(self, frame):
-        gray = cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (21, 21), 0)
+        """Analyze motion and scene changes using downscaled frames and SSIM."""
+        # 1. Downscale for efficiency
+        w = self.settings.get("motion_res_width", 160)
+        h = self.settings.get("motion_res_height", 90)
+        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (w, h))
+        small = cv2.GaussianBlur(small, (5, 5), 0)
+        
         if self.prev_frame is None:
-            self.prev_frame = gray; return True
-        delta = cv2.absdiff(self.prev_frame, gray)
-        thresh = cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]
-        score = float(np.sum(thresh)) / 255.0
-        total_pixels = gray.size
-        percentage = score / total_pixels
+            self.prev_frame = small
+            self.scene_baseline_frame = small
+            return True
+            
+        # 2. Motion Detection (Short-term)
+        sim_motion = self._ssim(self.prev_frame, small)
+        motion_score = 1.0 - sim_motion
         
-        self.prev_frame = gray
+        self.prev_frame = small
         
-        if score > 31: # Equivalent to original 8000 threshold (8000/255)
+        # Update motion state
+        motion_threshold = self.settings.get("motion_threshold", 0.01)
+        if motion_score > motion_threshold:
             self.last_motion = time.time()
             self.deep_sleep = False
             
-            # Scene moved: if more than 35% of the frame changed
-            if percentage > 0.35:
-                log.info(f"Scene moved detected (change: {percentage:.2%})")
+        # 3. Scene Change Detection (Long-term)
+        sim_scene = self._ssim(self.scene_baseline_frame, small)
+        scene_score = 1.0 - sim_scene
+        
+        scene_change_threshold = self.settings.get("scene_change_threshold", 0.35)
+        cooldown = self.settings.get("scene_change_cooldown", 5.0)
+        now = time.time()
+        
+        if scene_score > scene_change_threshold:
+            self.consecutive_scene_frames += 1
+            frames_required = self.settings.get("consecutive_frames_required", 3)
+            
+            if self.consecutive_scene_frames >= frames_required and (now - self.last_scene_change) > cooldown:
+                log.info(f"Scene moved detected (score: {scene_score:.2f})")
+                self.scene_id += 1
+                self.last_scene_change = now
                 self._first_detection_announced = False
+                self.scene_baseline_frame = small # Update baseline to new scene
+                self.consecutive_scene_frames = 0
+                
+                # Notify Android
                 try:
-                    self._det_w.write(json.dumps({"type": "scene_moved", "change": round(percentage, 2)}) + "\n")
+                    msg = {
+                        "type": "scene_moved",
+                        "scene_id": self.scene_id,
+                        "timestamp": int(now),
+                        "motion_score": round(motion_score, 3),
+                        "scene_score": round(scene_score, 3)
+                    }
+                    self._det_w.write(json.dumps(msg) + "\n")
                     self._det_w.flush()
                 except Exception:
                     pass
-                    
-            return True
-        return False
+        else:
+            self.consecutive_scene_frames = 0
+            
+            # Slowly update baseline if scene is stable
+            if now - self.last_scene_change > self.settings.get("baseline_update_interval", 10.0):
+                 self.scene_baseline_frame = small
+                 self.last_scene_change = now
+                 
+        return motion_score > motion_threshold
 
     # ── YOLOX post-process ─────────────────────────────────────────────────────
     @staticmethod
@@ -450,31 +553,11 @@ class InferenceEngine:
 
     # ── Safe camera read ───────────────────────────────────────────────────────
     def _safe_read(self, retries: int = 3):
-        """Read a frame from the camera with validation and retry.
-        libcamerify can throw cv2.error from inside cap.read() itself
-        (before returning), so we catch that here and reinitialize the capture.
-        Returns (True, frame) or (False, None).
-        """
-        for attempt in range(retries):
-            try:
-                ret, frame = self.cap.read()
-            except cv2.error as e:
-                log.warning(f"cap.read() cv2.error on attempt {attempt + 1}: {e}")
-                self._reinit_camera()
-                time.sleep(0.5)
-                continue
-            if not ret:
-                time.sleep(0.15)
-                continue
-            if frame is None or frame.size == 0:
-                log.debug(f"Empty frame on attempt {attempt + 1}, retrying…")
-                time.sleep(0.1)
-                continue
-            if len(frame.shape) < 2 or frame.shape[0] == 0 or frame.shape[1] == 0:
-                log.debug(f"Malformed frame shape {frame.shape} on attempt {attempt + 1}, retrying…")
-                time.sleep(0.1)
-                continue
-            return True, frame
+        """Read the latest frame from the shared buffer."""
+        for _ in range(retries):
+            if self._frame_buffer:
+                return True, self._frame_buffer[0]
+            time.sleep(0.1)
         return False, None
 
     @staticmethod
