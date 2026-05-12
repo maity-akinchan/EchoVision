@@ -19,6 +19,12 @@ PORT           = 8988
 CONNECT_RETRIES = 3
 
 
+def load_secret() -> bytes:
+    try:
+        with open(SECRET_FILE) as f:
+            return bytes.fromhex(f.read().strip())
+    except Exception:
+        log.error("Device secret missing — run qr_pairing.py first")
         return b"\x00" * 32
 
 def load_settings() -> dict:
