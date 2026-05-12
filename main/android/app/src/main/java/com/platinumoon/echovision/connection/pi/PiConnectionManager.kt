@@ -66,6 +66,7 @@ object PiConnectionManager {
             faceEngine = FaceRecognitionEngine(context.applicationContext) { text ->
                 sendTtsCommand(text)
             }
+        }
         createNotificationChannel(context)
     }
 

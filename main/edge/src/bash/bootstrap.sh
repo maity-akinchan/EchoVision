@@ -136,13 +136,18 @@ $VENV_PY "$PY_DIR/ble_server.py" \
 BLE_PID=$!
 log "Started ble_server.py (PID: $BLE_PID)"
 
+# 5. P2P Bridge
+$VENV_PY "$PY_DIR/p2p_bridge.py" &
+P2P_PID=$!
+log "Started p2p_bridge.py (PID: $P2P_PID)"
+
 # ── OTA Signal Monitor ────────────────────────────────────────────────────────
 (
     while true; do
         if [ -f "$CONFIG_DIR/ota_signal.json" ]; then
             log "OTA signal detected!"
             rm -f "$CONFIG_DIR/ota_signal.json"
-            kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID 2>/dev/null || true
+            kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID 2>/dev/null || true
             exit 42
         fi
         sleep 5
@@ -152,7 +157,7 @@ OTA_PID=$!
 
 cleanup() {
     log "Received shutdown signal — terminating all components"
-    kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID $OTA_PID 2>/dev/null || true
+    kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID $OTA_PID 2>/dev/null || true
     exit 0
 }
 trap cleanup SIGINT SIGTERM
@@ -160,7 +165,7 @@ trap cleanup SIGINT SIGTERM
 log "All components started. Waiting for execution..."
 
 # Wait for components. If OTA requested (exit 42), handle it.
-wait $BT_PID $SPEAK_PID $INF_PID $BLE_PID || true
+wait $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID || true
 
 # If we reach here, check if it was an OTA exit from the subshell
 if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ $? -eq 42 ]; then

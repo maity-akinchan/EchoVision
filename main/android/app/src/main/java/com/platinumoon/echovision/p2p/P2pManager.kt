@@ -57,7 +57,11 @@ class P2pManager(private val context: Context) {
 
     // ── Start TCP server for face recognition ────────────────────────────────
     fun startGroupAndReceiveImage(onImageReceived: (Bitmap) -> Unit) {
-        // Cancel any previous server that is still running
+        val srv = currentServerSocket
+        if (srv != null && !srv.isClosed) {
+            Log.d(TAG, "TCP server already running, ignoring duplicate trigger")
+            return
+        }
         cancel()
         serverJob = scope.launch {
             receiveImageTcp { bitmap ->
@@ -68,6 +72,11 @@ class P2pManager(private val context: Context) {
 
     // ── Start TCP server for OCR frame ───────────────────────────────────────
     fun startOcrReceiver(onImageReceived: (Bitmap) -> Unit) {
+        val srv = currentServerSocket
+        if (srv != null && !srv.isClosed) {
+            Log.d(TAG, "TCP server already running, ignoring duplicate trigger")
+            return
+        }
         cancel()
         serverJob = scope.launch {
             receiveImageTcp { bitmap ->
