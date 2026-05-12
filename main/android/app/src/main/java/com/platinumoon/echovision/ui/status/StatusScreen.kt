@@ -110,6 +110,22 @@ fun StatusScreen() {
             }
         }
 
+        // Parse latest OCR result if any
+        val latestOcrResult = remember(logs) {
+            logs.reversed().firstOrNull { it.contains("\"type\":") && it.contains("ocr_result") }
+                ?.let { runCatching { org.json.JSONObject(it).optString("text", "") }.getOrNull() }
+        }
+
+        if (!latestOcrResult.isNullOrBlank()) {
+            Text("Last OCR Scan", fontWeight = FontWeight.SemiBold)
+            Card(
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "OCR result: $latestOcrResult" },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Text(latestOcrResult, modifier = Modifier.padding(10.dp), fontSize = 14.sp)
+            }
+        }
+
         Spacer(Modifier.weight(1f))
 
         // ── Device Actions ────────────────────────────────────────────────

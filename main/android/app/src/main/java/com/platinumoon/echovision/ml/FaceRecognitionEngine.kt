@@ -83,14 +83,48 @@ class FaceRecognitionEngine(
 
     // ── Model loading ─────────────────────────────────────────────────────────
     private fun loadModel() {
+        // 1) Try assets (bundled at build time)
         try {
             val afd = context.assets.openFd("mobilefacenet.tflite")
             val buf = FileInputStream(afd.fileDescriptor).channel
                 .map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
             tflite = Interpreter(buf)
             Log.d(TAG, "MobileFaceNet loaded from assets")
+            return
+        } catch (_: Exception) {}
+
+        // 2) Try previously downloaded file in internal storage
+        val modelFile = java.io.File(context.filesDir, "mobilefacenet.tflite")
+        if (modelFile.exists() && modelFile.length() > 1_000_000L) {
+            try {
+                tflite = Interpreter(modelFile)
+                Log.d(TAG, "MobileFaceNet loaded from internal storage")
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Cached model corrupt, will re-download: ${e.message}")
+                modelFile.delete()
+            }
+        }
+
+        // 3) Download from Google Coral model zoo (no login required)
+        val modelUrl = "https://github.com/sirius-ai/MobileFaceNet_TF/raw/master/out/MobileFaceNet.tflite"
+        Log.i(TAG, "Downloading MobileFaceNet from $modelUrl …")
+        try {
+            val connection = java.net.URL(modelUrl).openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 15_000
+            connection.readTimeout    = 60_000
+            connection.connect()
+            if (connection.responseCode == 200) {
+                modelFile.outputStream().use { out ->
+                    connection.inputStream.copyTo(out)
+                }
+                tflite = Interpreter(modelFile)
+                Log.i(TAG, "MobileFaceNet downloaded and loaded (${modelFile.length() / 1024}KB)")
+            } else {
+                Log.e(TAG, "Download failed: HTTP ${connection.responseCode}")
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "MobileFaceNet not found — using fallback hash embeddings. Run download_models.sh")
+            Log.w(TAG, "Model download failed: ${e.message} — using fallback hash embeddings")
             tflite = null
         }
     }
@@ -155,6 +189,17 @@ class FaceRecognitionEngine(
             } catch (e: Exception) {
                 Log.e(TAG, "TTS speak failed", e)
                 ttsReady = false
+            }
+        }
+    }
+
+    /** Speak OCR-read text aloud. Called from PiConnectionManager when OCR result arrives. */
+    fun speakOcr(text: String) {
+        if (ttsReady) {
+            try {
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "OCR")
+            } catch (e: Exception) {
+                Log.e(TAG, "TTS speakOcr failed", e)
             }
         }
     }

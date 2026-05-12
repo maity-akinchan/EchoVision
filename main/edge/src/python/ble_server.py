@@ -180,15 +180,25 @@ class BLEServer:
                         try:
                             msg = json.loads(line)
                             if self.connected:
-                                self._notify(TX_UUID, json.dumps(msg))
-                                # Trigger for person detections (only for environment msgs, not stream chunks)
                                 msg_type = msg.get("type", "")
                                 if msg_type == "environment":
                                     dets = msg.get("detections", [])
-                                    if any(d.get("label") == "person" for d in dets):
+                                    # Truncate to top-5 by confidence to prevent BLE MTU overflow
+                                    dets_sorted = sorted(dets, key=lambda d: d.get("confidence", 0), reverse=True)
+                                    msg["detections"] = dets_sorted[:5]
+                                    self._notify(TX_UUID, json.dumps(msg))
+                                    # Trigger '1' for person → face recognition
+                                    if any(d.get("label") == "person" for d in dets_sorted[:5]):
                                         self._notify(TRIGGER_UUID, "1")
                                         asyncio.run_coroutine_threadsafe(
                                             self._reset_trigger(), self._loop)
+                                elif msg_type == "ocr_ready":
+                                    # Trigger '2' for OCR frame ready → Android opens TCP server
+                                    self._notify(TRIGGER_UUID, "2")
+                                    asyncio.run_coroutine_threadsafe(
+                                        self._reset_trigger(), self._loop)
+                                else:
+                                    self._notify(TX_UUID, json.dumps(msg))
                         except Exception as e:
                             log.debug(f"Detection parse: {e}")
             except Exception as e:

@@ -14,6 +14,7 @@ import com.platinumoon.echovision.data.db.EchoVisionDatabase
 import com.platinumoon.echovision.data.db.ErrorLog
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ml.FaceRecognitionEngine
+import com.platinumoon.echovision.ml.OcrProcessor
 import com.platinumoon.echovision.p2p.P2pManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -139,10 +140,30 @@ object PiConnectionManager {
     // ── Trigger observer ──────────────────────────────────────────────────────
     private suspend fun observeTrigger(peri: Peripheral) {
         peri.observe(triggerChar).collect { data ->
-            if (data.isNotEmpty() && data[0] == '1'.code.toByte()) {
-                p2pManager?.startGroupAndReceiveImage { bitmap ->
-                    faceEngine?.processImage(bitmap)
-                    bitmap.recycle()
+            if (data.isEmpty()) return@collect
+            when (data[0]) {
+                '1'.code.toByte() -> {
+                    // Trigger '1' = person detected → open TCP server for face image
+                    p2pManager?.startGroupAndReceiveImage { bitmap ->
+                        faceEngine?.processImage(bitmap)
+                        bitmap.recycle()
+                    }
+                }
+                '2'.code.toByte() -> {
+                    // Trigger '2' = OCR frame ready → open TCP server for OCR image
+                    Log.i(TAG, "OCR frame trigger received")
+                    p2pManager?.startOcrReceiver { bitmap ->
+                        OcrProcessor.processImage(bitmap) { text ->
+                            if (text.isNotBlank()) {
+                                Log.i(TAG, "OCR result: $text")
+                                _logs.value = (_logs.value + """{"type":"ocr_result","text":"${text.replace("\"","'").take(200)}"}""").takeLast(100)
+                                faceEngine?.speakOcr(text.take(300))
+                            } else {
+                                _logs.value = (_logs.value + """{"type":"ocr_result","text":"No text detected"}""").takeLast(100)
+                            }
+                            bitmap.recycle()
+                        }
+                    }
                 }
             }
         }

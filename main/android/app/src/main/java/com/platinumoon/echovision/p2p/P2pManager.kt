@@ -1,107 +1,98 @@
 package com.platinumoon.echovision.p2p
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.wifi.p2p.WifiP2pManager
 import android.util.Log
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import java.io.ByteArrayOutputStream
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-private const val TAG  = "P2pManager"
-private const val PORT = 8988
+private const val TAG       = "P2pManager"
+private const val PORT      = 8988
 private const val TOKEN_SIZE = 32  // HMAC-SHA256 = 32 bytes
 
+/**
+ * P2pManager — receives images from the Pi over plain TCP.
+ *
+ * Works on any network: hotspot, shared Wi-Fi, or Wi-Fi Direct.
+ * The Pi connects TO this device's TCP server on port 8988.
+ *
+ * Protocol:
+ *   1. Pi sends 32-byte HMAC token.
+ *   2. Android validates → sends ACK 0x01 (or NACK 0x00).
+ *   3. Pi sends 4-byte big-endian image length.
+ *   4. Pi sends JPEG bytes.
+ */
 class P2pManager(private val context: Context) {
 
-    private val manager: WifiP2pManager? by lazy {
-        context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
-    }
-    private val channel: WifiP2pManager.Channel? by lazy {
-        manager?.initialize(context, context.mainLooper, null)
-    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var serverJob: Job? = null
 
-    // ── Compute expected HMAC token from stored secret ────────────────────────
-    private suspend fun expectedToken(): ByteArray? {
+    // ── HMAC token validation ─────────────────────────────────────────────────
+    private suspend fun verifyToken(received: ByteArray): Boolean {
         val secretHex = PreferencesManager.getInstance(context).deviceSecret.first()
         if (secretHex.isBlank()) {
             Log.e(TAG, "No device secret stored — cannot verify token")
-            return null
+            return false
         }
         val secretBytes = secretHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val window = (System.currentTimeMillis() / 10_000).toString()
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(secretBytes, "HmacSHA256"))
-        return mac.doFinal(window.toByteArray())
+
+        fun hmacFor(window: Long): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(secretBytes, "HmacSHA256"))
+            return mac.doFinal(window.toString().toByteArray())
+        }
+
+        val currentWindow = System.currentTimeMillis() / 10_000
+        // Accept current or previous 10-second window to handle boundary timing
+        return received.contentEquals(hmacFor(currentWindow)) ||
+               received.contentEquals(hmacFor(currentWindow - 1))
     }
 
-    private suspend fun verifyToken(received: ByteArray): Boolean {
-        val expected = expectedToken() ?: return false
-        // Also try the previous 10-second window to handle boundary timing
-        val secretHex = PreferencesManager.getInstance(context).deviceSecret.first()
-        val secretBytes = secretHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val prevWindow = ((System.currentTimeMillis() / 10_000) - 1).toString()
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(secretBytes, "HmacSHA256"))
-        val prevExpected = mac.doFinal(prevWindow.toByteArray())
-
-        return received.contentEquals(expected) || received.contentEquals(prevExpected)
-    }
-
-    // ── Create P2P group with retry + backoff ─────────────────────────────────
-    @SuppressLint("MissingPermission")
+    // ── Start TCP server for face recognition ────────────────────────────────
     fun startGroupAndReceiveImage(onImageReceived: (Bitmap) -> Unit) {
-        scope.launch {
-            var attempt = 0
-            var delayMs = 1_000L
-            while (attempt < 3) {
-                attempt++
-                val success = suspendCancellableCoroutine { cont ->
-                    manager?.createGroup(channel, object : WifiP2pManager.ActionListener {
-                        override fun onSuccess() { cont.resume(true) {} }
-                        override fun onFailure(reason: Int) {
-                            Log.w(TAG, "createGroup failed (reason=$reason), attempt $attempt")
-                            cont.resume(false) {}
-                        }
-                    }) ?: cont.resume(false) {}
-                }
-
-                if (success) {
-                    Log.d(TAG, "P2P group created — listening for Pi…")
-                    startSocketServer(onImageReceived)
-                    return@launch
-                }
-                if (attempt < 3) {
-                    Log.i(TAG, "Retrying in ${delayMs}ms…")
-                    delay(delayMs)
-                    delayMs *= 2
-                }
+        // Cancel any previous server that is still running
+        serverJob?.cancel()
+        serverJob = scope.launch {
+            receiveImageTcp { bitmap ->
+                onImageReceived(bitmap)
             }
-            Log.e(TAG, "createGroup failed after 3 attempts — aborting")
         }
     }
 
-    // ── Socket server: verify HMAC → read length-prefixed image ──────────────
-    private fun startSocketServer(onImageReceived: (Bitmap) -> Unit) {
-        scope.launch {
-            try {
-                ServerSocket(PORT).use { serverSocket ->
-                    serverSocket.soTimeout = 20_000
-                    Log.d(TAG, "ServerSocket listening on $PORT")
-                    val client = serverSocket.accept()
-                    Log.d(TAG, "Pi connected — verifying token…")
+    // ── Start TCP server for OCR frame ───────────────────────────────────────
+    fun startOcrReceiver(onImageReceived: (Bitmap) -> Unit) {
+        serverJob?.cancel()
+        serverJob = scope.launch {
+            receiveImageTcp { bitmap ->
+                onImageReceived(bitmap)
+            }
+        }
+    }
 
-                    client.use {
-                        val inp = it.getInputStream()
+    // ── Shared TCP receive logic ──────────────────────────────────────────────
+    private suspend fun receiveImageTcp(onImageReceived: (Bitmap) -> Unit) {
+        try {
+            // SO_REUSEADDR prevents EADDRINUSE when restarting quickly
+            val serverSocket = ServerSocket(PORT).apply {
+                reuseAddress = true
+                soTimeout = 30_000  // wait up to 30s for the Pi to connect
+            }
+            serverSocket.use { srv ->
+                Log.d(TAG, "TCP server listening on :$PORT")
+                try {
+                    val client = srv.accept()
+                    Log.d(TAG, "Pi connected from ${client.inetAddress.hostAddress}")
+                    client.use { sock ->
+                        val inp = sock.getInputStream()
+                        val out = sock.getOutputStream()
 
-                        // ── Receive 32-byte HMAC token ─────────────────────
+                        // ── Read 32-byte HMAC token ──────────────────────────
                         val tokenBuf = ByteArray(TOKEN_SIZE)
                         var read = 0
                         while (read < TOKEN_SIZE) {
@@ -111,15 +102,15 @@ class P2pManager(private val context: Context) {
                         }
 
                         if (!verifyToken(tokenBuf)) {
-                            Log.e(TAG, "HMAC token invalid — rejecting connection")
-                            it.getOutputStream().write(0x00)  // NACK
-                            return@launch
+                            Log.e(TAG, "HMAC token invalid — rejecting")
+                            out.write(0x00)  // NACK
+                            return
                         }
-                        it.getOutputStream().write(0x01)  // ACK
-                        it.getOutputStream().flush()
+                        out.write(0x01)  // ACK
+                        out.flush()
                         Log.i(TAG, "HMAC token verified ✓")
 
-                        // ── Read 4-byte big-endian length prefix ───────────
+                        // ── Read 4-byte big-endian length prefix ─────────────
                         val lenBuf = ByteArray(4)
                         inp.read(lenBuf)
                         val imageLen = ((lenBuf[0].toInt() and 0xFF) shl 24) or
@@ -129,7 +120,7 @@ class P2pManager(private val context: Context) {
 
                         Log.d(TAG, "Receiving image ($imageLen bytes)…")
 
-                        // ── Read exact image bytes ─────────────────────────
+                        // ── Read exact image bytes ───────────────────────────
                         val imgBuf = ByteArray(imageLen)
                         var pos = 0
                         while (pos < imageLen) {
@@ -138,29 +129,27 @@ class P2pManager(private val context: Context) {
                             pos += n
                         }
 
-                        // ── Decode + callback ─────────────────────────────
+                        // ── Decode + callback ────────────────────────────────
                         val bitmap = BitmapFactory.decodeByteArray(imgBuf, 0, pos)
                         if (bitmap != null) {
                             withContext(Dispatchers.Main) { onImageReceived(bitmap) }
-                            // bitmap.recycle() is called by caller after use
                         } else {
-                            Log.e(TAG, "Failed to decode bitmap")
+                            Log.e(TAG, "Failed to decode bitmap from Pi")
                         }
                     }
+                } catch (e: SocketTimeoutException) {
+                    Log.w(TAG, "TCP server timed out waiting for Pi")
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Socket error: ${e.message}")
-            } finally {
-                teardownGroup()
             }
+        } catch (e: CancellationException) {
+            throw e  // propagate cancellation
+        } catch (e: Exception) {
+            Log.e(TAG, "TCP server error: ${e.message}")
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun teardownGroup() {
-        manager?.removeGroup(channel, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() { Log.d(TAG, "P2P group removed") }
-            override fun onFailure(r: Int) { Log.w(TAG, "removeGroup failed: $r") }
-        })
+    fun cancel() {
+        serverJob?.cancel()
+        serverJob = null
     }
 }

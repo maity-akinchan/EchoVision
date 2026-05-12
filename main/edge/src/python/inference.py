@@ -215,6 +215,12 @@ class InferenceEngine:
             with open("/tmp/.ev_crop_path", "w") as f:
                 f.write(path)
             log.info(f"OCR frame saved: {path}")
+            # Notify ble_server to trigger Android to open the receiver
+            try:
+                self._det_w.write(json.dumps({"type": "ocr_ready"}) + "\n")
+                self._det_w.flush()
+            except Exception as e:
+                log.warning(f"ocr_ready notify failed: {e}")
         except Exception as e:
             log.error(f"OCR capture error: {e}")
 
