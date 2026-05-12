@@ -94,6 +94,7 @@ def get_go_ip(iface: str) -> str:
     return "192.168.49.1"
 
 
+def wait_for_p2p(timeout: float = 60.0) -> str | None:
     log.info("Waiting for Wi-Fi Direct interface (or wlan0 fallback)…")
     deadline = time.time() + timeout
     while time.time() < deadline:
