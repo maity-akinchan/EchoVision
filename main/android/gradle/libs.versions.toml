@@ -78,6 +78,8 @@ kable = { module = "com.juul.kable:kable-core-android", version.ref = "kable" }
 junit             = { group = "junit",              name = "junit",         version.ref = "junit" }
 androidx-junit    = { group = "androidx.test.ext",  name = "junit",         version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
+tensorflow-lite-metadata = { group = "org.tensorflow", name = "tensorflow-lite-metadata", version.ref = "tfliteSupport" }
+tensorflow-lite-gpu = { group = "org.tensorflow", name = "tensorflow-lite-gpu", version.ref = "tflite" }
 
 [plugins]
 android-application = { id = "com.android.application",               version.ref = "agp" }

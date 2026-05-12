@@ -37,6 +37,10 @@ android {
     }
     buildFeatures {
         compose = true
+        mlModelBinding = true
+    }
+    androidResources {
+        noCompress += "tflite"
     }
     packaging {
         jniLibs { useLegacyPackaging = true }
@@ -62,6 +66,8 @@ dependencies {
     // ── Room (local DB) ───────────────────────────────────────────────────────
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    implementation(libs.tensorflow.lite.gpu)
+    implementation(libs.tensorflow.lite.metadata)
     ksp(libs.room.compiler)
 
     // ── DataStore (preferences) ───────────────────────────────────────────────

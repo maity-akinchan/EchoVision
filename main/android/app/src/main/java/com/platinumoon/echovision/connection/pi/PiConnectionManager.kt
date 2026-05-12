@@ -146,7 +146,6 @@ object PiConnectionManager {
                     // Trigger '1' = person detected → open TCP server for face image
                     p2pManager?.startGroupAndReceiveImage { bitmap ->
                         faceEngine?.processImage(bitmap)
-                        bitmap.recycle()
                     }
                 }
                 '2'.code.toByte() -> {

@@ -9,6 +9,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.support.common.FileUtil
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -83,56 +84,13 @@ class FaceRecognitionEngine(
 
     // ── Model loading ─────────────────────────────────────────────────────────
     private fun loadModel() {
-        // 1) Try assets (bundled at build time)
         try {
-            val afd = context.assets.openFd("mobilefacenet.tflite")
-            val buf = FileInputStream(afd.fileDescriptor).channel
-                .map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
+            val buf = FileUtil.loadMappedFile(context, "facenet.tflite")
             tflite = Interpreter(buf)
-            Log.d(TAG, "MobileFaceNet loaded from assets")
-            return
-        } catch (_: Exception) {}
-
-        // 2) Try previously downloaded file in internal storage
-        val modelFile = java.io.File(context.filesDir, "mobilefacenet.tflite")
-        if (modelFile.exists() && modelFile.length() > 1_000_000L) {
-            try {
-                tflite = Interpreter(modelFile)
-                Log.d(TAG, "MobileFaceNet loaded from internal storage")
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "Cached model corrupt, will re-download: ${e.message}")
-                modelFile.delete()
-            }
-        }
-
-        // 3) Download from Google Coral model zoo (no login required)
-        val modelUrl = "https://github.com/sirius-ai/MobileFaceNet_TF/raw/master/out/MobileFaceNet.tflite"
-        Log.i(TAG, "Downloading MobileFaceNet from $modelUrl …")
-        try {
-            val connection = java.net.URL(modelUrl).openConnection() as java.net.HttpURLConnection
-            connection.connectTimeout = 15_000
-            connection.readTimeout    = 60_000
-            connection.connect()
-            if (connection.responseCode == 200) {
-                modelFile.outputStream().use { out ->
-                    connection.inputStream.copyTo(out)
-                }
-                if (modelFile.length() > 1_000_000L) {
-                    tflite = Interpreter(modelFile)
-                    Log.i(TAG, "MobileFaceNet downloaded and loaded (${modelFile.length() / 1024}KB)")
-                } else {
-                    Log.e(TAG, "Downloaded file too small (${modelFile.length()} bytes) — likely corrupt")
-                    modelFile.delete()
-                    tflite = null
-                }
-            } else {
-                Log.e(TAG, "Download failed: HTTP ${connection.responseCode}")
-                tflite = null
-            }
+            Log.d(TAG, "facenet.tflite loaded successfully")
         } catch (e: Exception) {
-            Log.w(TAG, "Model download failed: ${e.message} — using fallback hash embeddings")
-            tflite = null
+            Log.e(TAG, "Failed to load facenet.tflite: ${e.message}")
+            // Don't speak here as TTS might not be ready yet
         }
     }
 
@@ -228,22 +186,22 @@ class FaceRecognitionEngine(
     private fun getEmbedding(bitmap: Bitmap): FloatArray? {
         val tfl = tflite ?: return null
         
-        val scaled = Bitmap.createScaledBitmap(bitmap, 112, 112, false)
-        val pixels = IntArray(112 * 112)
-        scaled.getPixels(pixels, 0, 112, 0, 0, 112, 112)
+        val scaled = Bitmap.createScaledBitmap(bitmap, 160, 160, false)
+        val pixels = IntArray(160 * 160)
+        scaled.getPixels(pixels, 0, 160, 0, 0, 160, 160)
         scaled.recycle()
 
-        val buf = ByteBuffer.allocateDirect(1 * 112 * 112 * 3 * 4).apply {
+        val buf = ByteBuffer.allocateDirect(1 * 160 * 160 * 3 * 4).apply {
             order(ByteOrder.nativeOrder())
             var p = 0
-            for (i in 0 until 112) for (j in 0 until 112) {
+            for (i in 0 until 160) for (j in 0 until 160) {
                 val v = pixels[p++]
                 putFloat(((v shr 16 and 0xFF) - 127.5f) / 128f)
                 putFloat(((v shr 8  and 0xFF) - 127.5f) / 128f)
                 putFloat(((v        and 0xFF) - 127.5f) / 128f)
             }
         }
-        val out = Array(1) { FloatArray(192) }
+        val out = Array(1) { FloatArray(512) }
         tfl.run(buf, out)
         return normalize(out[0])
     }
