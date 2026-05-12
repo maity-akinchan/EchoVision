@@ -16,6 +16,9 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.Locale
 import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 private const val TAG = "FaceRecognitionEngine"
 
@@ -130,20 +133,31 @@ class FaceRecognitionEngine(
             return
         }
 
-        val image = InputImage.fromBitmap(bitmap, 0)
+        var processedBitmap = bitmap
+        if (processedBitmap.width < 32 || processedBitmap.height < 32) {
+            val newWidth = processedBitmap.width.coerceAtLeast(32)
+            val newHeight = processedBitmap.height.coerceAtLeast(32)
+            processedBitmap = Bitmap.createScaledBitmap(processedBitmap, newWidth, newHeight, true)
+            if (processedBitmap !== bitmap) {
+                bitmap.recycle()
+            }
+        }
+
+        val image = InputImage.fromBitmap(processedBitmap, 0)
         faceDetector.process(image)
             .addOnSuccessListener { faces ->
+                Log.i(TAG, "Face detection success: found ${faces.size} faces")
                 if (faces.isEmpty()) {
                     lastSpokenIdentity = ""
                     isProcessing.set(false)
-                    bitmap.recycle()
+                    processedBitmap.recycle()
                     return@addOnSuccessListener
                 }
 
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
                     try {
                         val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
-                        val faceCrop = cropBitmap(bitmap, face.boundingBox) ?: bitmap
+                        val faceCrop = cropBitmap(processedBitmap, face.boundingBox) ?: processedBitmap
 
                         val emb = getEmbedding(faceCrop)
                         if (emb == null) {
@@ -169,16 +183,16 @@ class FaceRecognitionEngine(
                             lastSpokenTime = now
                         }
 
-                        if (faceCrop !== bitmap) faceCrop.recycle()
+                        if (faceCrop !== processedBitmap) faceCrop.recycle()
                     } finally {
-                        bitmap.recycle()
+                        processedBitmap.recycle()
                         isProcessing.set(false)
                     }
                 }
             }
             .addOnFailureListener { e ->
                 Log.e(TAG, "Face detection failed", e)
-                bitmap.recycle()
+                processedBitmap.recycle()
                 isProcessing.set(false)
             }
     }
