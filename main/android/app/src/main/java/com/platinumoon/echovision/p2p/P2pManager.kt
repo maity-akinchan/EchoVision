@@ -136,11 +136,11 @@ class P2pManager(private val context: Context) {
 
                         // ── Read header bytes ────────────────────────────────
                         val headBuf = ByteArray(headLen)
-                        var pos = 0
-                        while (pos < headLen) {
-                            val n = inp.read(headBuf, pos, headLen - pos)
+                        var headPos = 0 // FIX: Renamed from pos
+                        while (headPos < headLen) {
+                            val n = inp.read(headBuf, headPos, headLen - headPos)
                             if (n == -1) return
-                            pos += n
+                            headPos += n
                         }
                         val headerStr = String(headBuf, Charsets.UTF_8)
                         val headerObj = org.json.JSONObject(headerStr)
@@ -170,15 +170,15 @@ class P2pManager(private val context: Context) {
 
                         // ── Read exact image bytes ───────────────────────────
                         val imgBuf = ByteArray(imageLen)
-                        var pos = 0
-                        while (pos < imageLen) {
-                            val n = inp.read(imgBuf, pos, imageLen - pos)
+                        var imgPos = 0 // FIX: Renamed from pos
+                        while (imgPos < imageLen) {
+                            val n = inp.read(imgBuf, imgPos, imageLen - imgPos)
                             if (n == -1) break
-                            pos += n
+                            imgPos += n
                         }
 
                         // ── Decode + callback ────────────────────────────────
-                        val bitmap = BitmapFactory.decodeByteArray(imgBuf, 0, pos)
+                        val bitmap = BitmapFactory.decodeByteArray(imgBuf, 0, imgPos)
                         if (bitmap != null) {
                             withContext(Dispatchers.Main) { onImageReceived(bitmap) }
                         } else {

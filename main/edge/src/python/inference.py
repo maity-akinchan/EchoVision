@@ -528,21 +528,19 @@ class InferenceEngine:
                     self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
 
     def _save_person_crop(self, frame, det):
-        """Save a crop of the detected person for P2P transfer to Android."""
+        """Save the FULL frame for P2P transfer to Android."""
         try:
-            h_f, w_f = frame.shape[:2]
-            box = det["box"]
-            y1, x1, y2, x2 = int(box[0]*h_f), int(box[1]*w_f), int(box[2]*h_f), int(box[3]*w_f)
-            crop = frame[max(0,y1):y2, max(0,x1):x2]
-            
-            if crop.size == 0:
-                return
             crop_dir = "/tmp/echovision"
             os.makedirs(crop_dir, exist_ok=True)
             path = os.path.join(crop_dir, "person_crop.jpg")
-            cv2.imwrite(path, crop, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            
+            # Save the full frame instead of the person crop!
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            
             with open("/tmp/.ev_crop_path", "w") as f:
                 f.write(path)
+        except Exception as e:
+            log.debug(f"Crop save error: {e}")
         except Exception as e:
             log.debug(f"Crop save error: {e}")
 
