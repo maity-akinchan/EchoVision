@@ -432,9 +432,12 @@ class InferenceEngineProcess:
             self.prev_frame = gray
             return True
         delta = cv2.absdiff(self.prev_frame, gray)
-        score = float(np.sum(cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]))
+        # Optimization: cv2.countNonZero is significantly faster than np.sum on binary images.
+        # Original threshold was 8000 for sum of 255s -> 8000 / 255 = ~31.37 pixels.
+        thresh = cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]
+        score = cv2.countNonZero(thresh)
         self.prev_frame = gray
-        if score > 8000:
+        if score > (8000 / 255):
             self.last_motion_time = time.time()
             if self.deep_sleep_active:
                 self.deep_sleep_active = False
@@ -460,17 +463,35 @@ class InferenceEngineProcess:
         boxes_q  = self.output_details[0]["quantization_parameters"]
         scores_q = self.output_details[1]["quantization_parameters"]
 
-        boxes_dq  = self.dequantize(boxes_raw,  boxes_q)[0]   # [8400, 4]
-        scores_dq = self.dequantize(scores_raw, scores_q)[0]  # [8400]
-        class_ids = class_idx_raw[0].astype(np.int32)          # [8400]  — no dequantize
+        # Optimization: Filter in the quantized domain before dequantization.
+        # score = (raw - zero) * scale  =>  raw = score / scale + zero
+        s_scale = scores_q.get("scales", [scores_q.get("scale", 1.0)])[0]
+        s_zero  = scores_q.get("zero_points", [scores_q.get("zero_point", 0)])[0]
+        threshold_q = int(np.ceil(0.45 / s_scale + s_zero))
+
+        keep_indices = np.where(scores_raw[0] >= threshold_q)[0]
+        if len(keep_indices) == 0:
+            return []
+
+        # Only dequantize what we actually need
+        scores_keep_raw = scores_raw[0][keep_indices]
+        boxes_keep_raw = boxes_raw[0][keep_indices]
+        class_ids_keep = class_idx_raw[0][keep_indices].astype(np.int32)
+
+        scores_dq = (scores_keep_raw.astype(np.float32) - s_zero) * s_scale
+
+        b_scale = boxes_q.get("scales", [boxes_q.get("scale", 1.0)])[0]
+        b_zero  = boxes_q.get("zero_points", [boxes_q.get("zero_point", 0)])[0]
+        boxes_dq = (boxes_keep_raw.astype(np.float32) - b_zero) * b_scale
 
         detections = []
         for i in range(len(scores_dq)):
             score = float(scores_dq[i])
+            # Re-check float threshold because of np.ceil
             if score < 0.45:
                 continue
 
-            cid = int(class_ids[i])
+            cid = int(class_ids_keep[i])
             label = self.labels[cid] if cid < len(self.labels) else "unknown"
 
             # Convert [cx, cy, w, h] pixel → normalised [ymin, xmin, ymax, xmax]
