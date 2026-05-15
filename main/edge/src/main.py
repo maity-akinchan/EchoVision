@@ -432,9 +432,12 @@ class InferenceEngineProcess:
             self.prev_frame = gray
             return True
         delta = cv2.absdiff(self.prev_frame, gray)
-        score = float(np.sum(cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1]))
+        # Performance optimization: cv2.countNonZero is significantly faster than np.sum
+        # on binary thresholded images for edge hardware.
+        # score > 8000 (where pixels are 0 or 255) is equivalent to countNonZero > 31.
+        score_nonzero = cv2.countNonZero(cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)[1])
         self.prev_frame = gray
-        if score > 8000:
+        if score_nonzero > 31:
             self.last_motion_time = time.time()
             if self.deep_sleep_active:
                 self.deep_sleep_active = False
@@ -457,24 +460,45 @@ class InferenceEngineProcess:
           scores:    [1, 8400]    uint8  scale=0.00381 zero=0  → confidence 0.0–1.0
           class_idx: [1, 8400]    uint8  → raw int class index, NO dequantize
         """
+        # Performance optimization: Filter detections in the quantized domain
+        # and dequantize only the surviving candidates. Also convert to Python
+        # lists for faster iteration on the CPU.
         boxes_q  = self.output_details[0]["quantization_parameters"]
         scores_q = self.output_details[1]["quantization_parameters"]
 
-        boxes_dq  = self.dequantize(boxes_raw,  boxes_q)[0]   # [8400, 4]
-        scores_dq = self.dequantize(scores_raw, scores_q)[0]  # [8400]
-        class_ids = class_idx_raw[0].astype(np.int32)          # [8400]  — no dequantize
+        s_scale = scores_q.get("scales", [scores_q.get("scale", 1.0)])[0]
+        s_zp = scores_q.get("zero_points", [scores_q.get("zero_point", 0)])[0]
+        q_threshold = int(np.ceil(0.45 / s_scale + s_zp))
+
+        indices = np.where(scores_raw[0] >= q_threshold)[0]
+        if len(indices) == 0:
+            return []
+
+        filtered_scores_raw = scores_raw[0][indices]
+        filtered_boxes_raw = boxes_raw[0][indices]
+        filtered_class_raw = class_idx_raw[0][indices]
+
+        scores_dq = (filtered_scores_raw.astype(np.float32) - s_zp) * s_scale
+
+        b_scale = boxes_q.get("scales", [boxes_q.get("scale", 1.0)])[0]
+        b_zp = boxes_q.get("zero_points", [boxes_q.get("zero_point", 0)])[0]
+        boxes_dq = (filtered_boxes_raw.astype(np.float32) - b_zp) * b_scale
+
+        class_ids = filtered_class_raw.astype(np.int32)
+
+        # Convert to list for faster iteration
+        scores_list = scores_dq.tolist()
+        boxes_list = boxes_dq.tolist()
+        class_list = class_ids.tolist()
 
         detections = []
-        for i in range(len(scores_dq)):
-            score = float(scores_dq[i])
-            if score < 0.45:
-                continue
-
-            cid = int(class_ids[i])
+        for i in range(len(scores_list)):
+            score = scores_list[i]
+            cid = class_list[i]
             label = self.labels[cid] if cid < len(self.labels) else "unknown"
 
             # Convert [cx, cy, w, h] pixel → normalised [ymin, xmin, ymax, xmax]
-            cx, cy, w, h = boxes_dq[i]
+            cx, cy, w, h = boxes_list[i]
             xmin = max(0.0, (cx - w / 2) / 640.0)
             xmax = min(1.0, (cx + w / 2) / 640.0)
             ymin = max(0.0, (cy - h / 2) / 640.0)
