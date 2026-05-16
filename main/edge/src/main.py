@@ -460,21 +460,37 @@ class InferenceEngineProcess:
         boxes_q  = self.output_details[0]["quantization_parameters"]
         scores_q = self.output_details[1]["quantization_parameters"]
 
-        boxes_dq  = self.dequantize(boxes_raw,  boxes_q)[0]   # [8400, 4]
-        scores_dq = self.dequantize(scores_raw, scores_q)[0]  # [8400]
-        class_ids = class_idx_raw[0].astype(np.int32)          # [8400]  — no dequantize
+        # ⚡ Bolt: Filter detections in the quantized domain to avoid dequantizing 8400 candidates.
+        # This significantly reduces CPU overhead and memory allocation.
+        s_scale = scores_q.get("scales", [scores_q.get("scale", 1.0)])[0]
+        s_zero  = scores_q.get("zero_points", [scores_q.get("zero_point", 0)])[0]
+        q_threshold = int(np.ceil(0.45 / s_scale + s_zero))
+
+        mask = scores_raw[0] >= q_threshold
+        if not np.any(mask):
+            return []
+
+        # Dequantize only the filtered subset
+        scores_dq = self.dequantize(scores_raw[0][mask], scores_q)
+        boxes_dq  = self.dequantize(boxes_raw[0][mask],  boxes_q)
+        class_ids = class_idx_raw[0][mask].astype(np.int32)
+
+        # ⚡ Bolt: Convert to lists for faster iteration in the final loop (NumPy -> Python lists).
+        scores_list = scores_dq.tolist()
+        boxes_list = boxes_dq.tolist()
+        class_ids_list = class_ids.tolist()
 
         detections = []
-        for i in range(len(scores_dq)):
-            score = float(scores_dq[i])
+        for i in range(len(scores_list)):
+            score = scores_list[i]
             if score < 0.45:
                 continue
 
-            cid = int(class_ids[i])
+            cid = class_ids_list[i]
             label = self.labels[cid] if cid < len(self.labels) else "unknown"
 
             # Convert [cx, cy, w, h] pixel → normalised [ymin, xmin, ymax, xmax]
-            cx, cy, w, h = boxes_dq[i]
+            cx, cy, w, h = boxes_list[i]
             xmin = max(0.0, (cx - w / 2) / 640.0)
             xmax = min(1.0, (cx + w / 2) / 640.0)
             ymin = max(0.0, (cy - h / 2) / 640.0)
