@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
+import android.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.platinumoon.echovision.connection.pi.PiConnectionService
 import com.platinumoon.echovision.ui.MainApp
@@ -25,7 +28,7 @@ class MainActivity : ComponentActivity() {
             if (allGranted) {
                 startPiService()
             } else {
-                Toast.makeText(this, "Permissions required for core features", Toast.LENGTH_LONG).show()
+                showPermissionRationale()
             }
         }
 
@@ -83,5 +86,22 @@ class MainActivity : ComponentActivity() {
         if (missingPermissions.isNotEmpty()) {
             requestPermissionLauncher.launch(missingPermissions.toTypedArray())
         }
+    }
+
+    private fun showPermissionRationale() {
+        AlertDialog.Builder(this)
+            .setTitle("Permissions Required")
+            .setMessage("EchoVision requires Bluetooth and Wi-Fi permissions to connect to the Edge device. Without these, the core assistive features will not function. Please grant them in Settings.")
+            .setPositiveButton("Open Settings") { _, _ ->
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                }
+                startActivity(intent)
+            }
+            .setNegativeButton("Cancel") { dialog, _ ->
+                dialog.dismiss()
+                Toast.makeText(this, "Features disabled due to missing permissions", Toast.LENGTH_LONG).show()
+            }
+            .show()
     }
 }

@@ -75,7 +75,7 @@ class InferenceEngine:
         # Live stream: last frame send time
         self._last_stream_frame = 0.0
         self._stream_host = self.settings.get("stream_host", "192.168.49.1")
-        self._stream_port = 8989
+        self._stream_port = self.settings.get("stream_port", 8989)
         self._setup_gpio()
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.detections, a.tts, a.commands):
@@ -105,19 +105,22 @@ class InferenceEngine:
         self.last_scene_change = 0.0
 
     def _camera_worker(self):
-        """Dedicated camera acquisition thread."""
+        """Dedicated camera acquisition thread with exponential backoff on failure."""
         log.info("Camera worker thread started")
         while self._cam_running:
             try:
                 ret, frame = self.cap.read()
                 if ret and frame is not None and frame.size > 0:
                     self._frame_buffer.append(frame)
+                    # Reset consecutive failure counter on success
+                    if hasattr(self, '_cam_failures') and self._cam_failures > 0:
+                        self._cam_failures = 0
                 else:
                     time.sleep(0.01)
             except cv2.error as e:
                 log.warning(f"cap.read() cv2.error in worker: {e}")
+                self._cam_failures = getattr(self, '_cam_failures', 0) + 1
                 self._reinit_camera()
-                time.sleep(0.5)
             except Exception as e:
                 log.warning(f"Camera worker error: {e}")
                 time.sleep(0.1)

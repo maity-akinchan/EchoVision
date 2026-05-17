@@ -13,7 +13,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 private const val TAG       = "P2pManager"
-private const val PORT      = 8988
+// Default port, can be overridden by configuration
+private var PORT      = 8988
 private const val TOKEN_SIZE = 32  // HMAC-SHA256 = 32 bytes
 
 /**
@@ -100,6 +101,7 @@ class P2pManager(private val context: Context) {
                 Log.d(TAG, "TCP server listening on :$PORT")
                 try {
                     val client = srv.accept()
+                    client.soTimeout = 10_000 // 10 seconds to receive image payload
                     Log.d(TAG, "Pi connected from ${client.inetAddress.hostAddress}")
                     client.use { sock ->
                         val inp = sock.getInputStream()

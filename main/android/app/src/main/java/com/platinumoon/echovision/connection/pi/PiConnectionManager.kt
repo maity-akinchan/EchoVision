@@ -249,6 +249,13 @@ object PiConnectionManager {
                     _standaloneMode.value = true
                     Log.w(TAG, "Heartbeat timeout — standalone mode")
                     postStandaloneNotification()
+                    
+                    // Force disconnect to trigger the reconnection loop
+                    try {
+                        peripheral?.disconnect()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to disconnect after heartbeat timeout", e)
+                    }
                 }
             }
         }

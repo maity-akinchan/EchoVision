@@ -195,17 +195,25 @@ cleanup() {
 }
 trap cleanup SIGINT SIGTERM
 
-log "All components started. Waiting for execution..."
+log "All components started. Supervising processes..."
 
-# Wait for components. If OTA requested (exit 42), handle it.
-wait $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID || true
+# Wait for the FIRST component to exit
+set +e
+wait -n $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID
+EXIT_CODE=$?
+set -e
 
-# If we reach here, check if it was an OTA exit from the subshell
-if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ $? -eq 42 ]; then
+# If we reach here, check if it was an OTA exit
+if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ $EXIT_CODE -eq 42 ]; then
     log "OTA requested — applying update"
+    kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID $OTA_PID 2>/dev/null || true
     apply_ota || { log "OTA apply failed — continuing"; exit 1; }
     touch "$CONFIG_DIR/ota_verifying"
     log "Restarting after OTA for health check"
     sleep 2
     exec "$0" "$@" # Restart bootstrap
+else
+    log "A supervised process exited unexpectedly (code $EXIT_CODE). Triggering system restart..."
+    kill $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID $OTA_PID 2>/dev/null || true
+    exit 1
 fi
