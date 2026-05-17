@@ -18,6 +18,32 @@ BACKUP_DIR="$CONFIG_DIR/backup"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [bootstrap] $*"; }
 
+# ── Rollback Health Check ─────────────────────────────────────────────────────
+check_health_and_rollback() {
+    if [ -f "$CONFIG_DIR/ota_verifying" ]; then
+        log "Verifying OTA startup health..."
+        # Wait a few seconds for services to crash if there's a fatal issue
+        sleep 5
+        if pgrep -f "inference.py" > /dev/null && pgrep -f "ble_server.py" > /dev/null; then
+            log "OTA verified successfully"
+            rm -f "$CONFIG_DIR/ota_verifying"
+        else
+            log "OTA health check failed! Rolling back..."
+            rm -f "$CONFIG_DIR/ota_verifying"
+            local bk=$(ls -t "$BACKUP_DIR"/backup_*.tar.gz 2>/dev/null | head -1)
+            if [ -n "$bk" ]; then
+                log "Applying rollback from $bk"
+                tar -xzf "$bk" -C "$SCRIPT_DIR/.." 2>/dev/null || true
+                log "Rollback complete. Restarting..."
+                exec "$0" "$@"
+            else
+                log "No backup found for rollback!"
+            fi
+        fi
+    fi
+}
+check_health_and_rollback
+
 # ── OTA apply ─────────────────────────────────────────────────────────────────
 apply_ota() {
     local bundle
@@ -51,8 +77,15 @@ apply_ota() {
     tar -czf "$bk" -C "$SCRIPT_DIR/.." python/ 2>/dev/null || true
     log "OTA: backup saved to $bk"
 
-    # Extract and apply
+    # Extract and apply securely
     rm -rf "$UPDATE_DIR"; mkdir -p "$UPDATE_DIR"
+    
+    # Check for path traversal vulnerabilities
+    if tar -tzf "$bundle" | grep -qE '^\/|\.\.'; then
+        log "OTA: bundle contains absolute paths or parent directory traversal — aborting"
+        return 1
+    fi
+    
     tar -xzf "$bundle" -C "$UPDATE_DIR" 2>/dev/null
 
     # Pre-install hook
@@ -170,8 +203,9 @@ wait $BT_PID $SPEAK_PID $INF_PID $BLE_PID $P2P_PID || true
 # If we reach here, check if it was an OTA exit from the subshell
 if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ $? -eq 42 ]; then
     log "OTA requested — applying update"
-    apply_ota || log "OTA apply failed — continuing"
-    log "Restarting after OTA"
+    apply_ota || { log "OTA apply failed — continuing"; exit 1; }
+    touch "$CONFIG_DIR/ota_verifying"
+    log "Restarting after OTA for health check"
     sleep 2
     exec "$0" "$@" # Restart bootstrap
 fi

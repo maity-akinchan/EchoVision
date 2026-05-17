@@ -70,8 +70,9 @@ dependencies {
     implementation(libs.tensorflow.lite.metadata)
     ksp(libs.room.compiler)
 
-    // ── DataStore (preferences) ───────────────────────────────────────────────
+    // ── DataStore & Security (preferences) ────────────────────────────────────
     implementation(libs.datastore.preferences)
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     // ── WorkManager ───────────────────────────────────────────────────────────
     implementation(libs.workmanager)
@@ -97,6 +98,7 @@ dependencies {
     implementation(libs.mlkit.text.recognition)
     implementation(libs.tflite)
     implementation(libs.tflite.support)
+    implementation("org.tensorflow:tensorflow-lite-task-vision:0.4.3")
 
     // ── Tests ─────────────────────────────────────────────────────────────────
     testImplementation(libs.junit)

@@ -1,13 +1,16 @@
-# Models (Instructions in README.md)
+# Models (large binaries — use scripts/download_models.sh + scripts/sync_models.sh)
 *.tflite
+main/models/*.tflite
+main/android/app/src/main/assets/*.tflite
 ota_keys/
 __pycache__/
 *.pyc
 *.pyo
 ~/.config/echovision/
 *.pt
-main/edge/models/*
-!main/edge/models/labels.txt
+# Keep label/metadata files in git
+!main/models/*_labels.txt
+!main/models/*_metadata.json
 
 # Android
 .gradle/

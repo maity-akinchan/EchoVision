@@ -1,0 +1,4 @@
+# GPT-2 64-token context, 8-bit quantized TFLite model
+# This model generates text tokens — no class labels apply.
+# Input: token IDs (int32), Output: logits over vocab (50257 tokens)
+# Used for on-device scene description generation.

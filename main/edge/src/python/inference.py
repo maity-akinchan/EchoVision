@@ -186,19 +186,11 @@ class InferenceEngine:
     def _load_model(self):
         name = self.settings.get("inference_model", "yolox")
         self.model_name = name
-        # Anchor path resolution to THIS file's directory so it works regardless
-        # of the working directory when main.lua spawns inference.py.
+        # All models live in the flat main/models/ directory.
         base = os.path.dirname(os.path.abspath(__file__))
-        # The tflite filename matches the directory name for yolox and rf_detr,
-        # but for mobilenet_v3_large the dir is "mobilenet_v3_large-tflite-float"
-        model_dir_map = {
-            "yolox": "yolox",
-            "mobilenet_v3_large": "mobilenet_v3_large-tflite-float",
-            "rf_detr": "rf_detr-tflite-float",
-        }
-        dir_name = model_dir_map.get(name, name)
-        mp = os.path.join(base, "../../models", dir_name, f"{name}.tflite")
-        lp = os.path.join(base, "../../models", dir_name, "labels.txt")
+        models_dir = os.path.join(base, "../../../models")
+        mp = os.path.join(models_dir, f"{name}.tflite")
+        lp = os.path.join(models_dir, f"{name}_labels.txt")
         try:
             with open(lp) as f:
                 self.labels = [l.strip() for l in f if l.strip()]

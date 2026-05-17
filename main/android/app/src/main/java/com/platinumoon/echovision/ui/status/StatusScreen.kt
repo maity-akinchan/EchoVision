@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
+import com.platinumoon.echovision.ml.LocalLlmProcessor
 import org.json.JSONObject
 
 @Composable
@@ -24,6 +25,8 @@ fun StatusScreen() {
     val standaloneMode   by PiConnectionManager.standaloneMode.collectAsState()
     val lastHb           by PiConnectionManager.lastHeartbeatMs.collectAsState()
     val logs             by PiConnectionManager.logs.collectAsState()
+    val llmDescription   by LocalLlmProcessor.description.collectAsState()
+    val llmAvailable     by LocalLlmProcessor.isAvailable.collectAsState()
 
     // Human-readable heartbeat
     val hbAgoMs = if (lastHb > 0) System.currentTimeMillis() - lastHb else -1L
@@ -107,6 +110,21 @@ fun StatusScreen() {
                 ) {
                     Text(desc, modifier = Modifier.padding(10.dp), fontSize = 14.sp)
                 }
+            }
+        }
+
+        // ── LLM Scene Description ──────────────────────────────────────────
+        if (!llmDescription.isNullOrBlank()) {
+            Text(
+                if (llmAvailable) "Scene (Local LLM)" else "Scene Description",
+                fontWeight = FontWeight.SemiBold
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth()
+                    .semantics { contentDescription = "Scene description: $llmDescription" },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Text(llmDescription!!, modifier = Modifier.padding(10.dp), fontSize = 14.sp)
             }
         }
 

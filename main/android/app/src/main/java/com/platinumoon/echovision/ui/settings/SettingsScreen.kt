@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.data.prefs.PreferenceKeys
 import com.platinumoon.echovision.data.prefs.PreferencesManager
+import com.platinumoon.echovision.util.LogExporter
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -59,6 +60,12 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     // Feature 3: Gemini settings
     val geminiNld         by prefs.geminiNldEnabled.collectAsState(initial = false)
     val geminiImage       by prefs.geminiImageEnabled.collectAsState(initial = false)
+    // Feature 4: Local LLM
+    val localLlmEnabled   by prefs.localLlmEnabled.collectAsState(initial = true)
+    val llmAvailable      by com.platinumoon.echovision.ml.LocalLlmProcessor.isAvailable.collectAsState()
+    
+    // Extensive Logging
+    val verboseLogging    by prefs.verboseLogging.collectAsState(initial = false)
 
     // Standalone mode (from Pi connection)
     val standaloneMode    by PiConnectionManager.standaloneMode.collectAsState()
@@ -231,6 +238,26 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
 
         HorizontalDivider()
 
+        // ── Feature 4: Local LLM ──────────────────────────────────────────
+        SectionLabel("Local LLM (On-Device)")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Scene Description", modifier = Modifier.semantics { contentDescription = "Toggle local LLM scene descriptions" })
+                Text(
+                    if (llmAvailable) "Gemma-3 1B active on device" else "Model not found — push via adb",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (llmAvailable) Color(0xFF4CAF50) else Color.Gray
+                )
+            }
+            Switch(
+                checked = localLlmEnabled,
+                onCheckedChange = { scope.launch { prefs.set(PreferenceKeys.LOCAL_LLM_ENABLED, it) } },
+                modifier = Modifier.semantics { contentDescription = if (localLlmEnabled) "Local LLM enabled" else "Local LLM disabled" }
+            )
+        }
+
+        HorizontalDivider()
+
         // ── Sync ───────────────────────────────────────────────────────────
         SectionLabel("Data Sync")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -255,6 +282,44 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             Icon(Icons.Filled.LinkOff, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("Forget Device & Re-Pair")
+        }
+        
+        HorizontalDivider()
+        
+        // ── Debugging & Logs ────────────────────────────────────────────────
+        SectionLabel("Debugging & Logs")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Verbose Logging", modifier = Modifier.semantics { contentDescription = "Toggle verbose logging for debugging" })
+            Switch(
+                checked = verboseLogging,
+                onCheckedChange = {
+                    scope.launch { prefs.set(PreferenceKeys.VERBOSE_LOGGING, it) }
+                    PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"verbose_logging":$it}}""")
+                },
+                modifier = Modifier.semantics { contentDescription = if (verboseLogging) "Verbose logging enabled" else "Verbose logging disabled" }
+            )
+        }
+        
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    val uri = LogExporter.exportLogs(context)
+                    if (uri != null) {
+                        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(shareIntent, "Share System Logs"))
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+                .semantics { contentDescription = "Export system logs" }
+        ) {
+            Icon(Icons.Filled.Share, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Export System Logs")
         }
 
         // Bottom spacer for scroll

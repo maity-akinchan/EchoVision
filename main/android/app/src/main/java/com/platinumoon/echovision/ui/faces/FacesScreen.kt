@@ -105,10 +105,11 @@ fun FacesScreen() {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(faces) { name ->
+                    val sampleCount = faceEngine?.getSampleCount(name) ?: 0
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "Registered face: $name" }
+                            .semantics { contentDescription = "Registered face: $name with $sampleCount samples" }
                     ) {
                         Row(
                             modifier = Modifier
@@ -124,7 +125,14 @@ fun FacesScreen() {
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                Text(name, style = MaterialTheme.typography.bodyLarge)
+                                Column {
+                                    Text(name, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "$sampleCount sample${if (sampleCount != 1) "s" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (sampleCount >= 3) Color(0xFF4CAF50) else Color(0xFFFFC107)
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { showDeleteDialog = name },

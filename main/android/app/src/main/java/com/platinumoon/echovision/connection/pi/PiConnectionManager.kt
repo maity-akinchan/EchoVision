@@ -39,7 +39,7 @@ object PiConnectionManager {
     var faceEngine: FaceRecognitionEngine? = null
 
     private var appContext: Context? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _logs             = MutableStateFlow<List<String>>(emptyList())
     private val _connectionStatus = MutableStateFlow("Disconnected")
@@ -68,6 +68,8 @@ object PiConnectionManager {
             }
         }
         createNotificationChannel(context)
+        // Initialize local LLM (no-op if model not present)
+        com.platinumoon.echovision.ml.LocalLlmProcessor.init(context)
     }
 
     // ── Connect with exponential backoff ──────────────────────────────────────
@@ -210,6 +212,16 @@ object PiConnectionManager {
                     }
                     "environment" -> {
                         // Already stored in _logs; UI parses from there
+                        // Feed to local LLM for scene description
+                        try {
+                            val dets = json.optJSONArray("detections")
+                            if (dets != null && dets.length() > 0) {
+                                com.platinumoon.echovision.ml.LocalLlmProcessor.processDetections(
+                                    dets.toString(),
+                                    faceEngine?.listRegisteredFaces() ?: emptyList()
+                                )
+                            }
+                        } catch (_: Exception) {}
                     }
                     "stream_chunk" -> {
                         // BUG 2 FIX: Forward stream chunks to the stream flow for LiveStreamScreen
@@ -220,6 +232,7 @@ object PiConnectionManager {
                         val score = json.optDouble("scene_score", 0.0)
                         Log.i(TAG, "Scene moved #$sceneId (score: $score), resetting face memory")
                         faceEngine?.resetSceneState()
+                        com.platinumoon.echovision.ml.LocalLlmProcessor.onSceneChanged()
                     }
                 }
             } catch (_: Exception) {}
@@ -260,6 +273,16 @@ object PiConnectionManager {
 
     fun resetMotionBaseline() =
         sendCommand("""{"action":"reset_motion_baseline"}""")
+
+    /** Post detections from Android-side inference into the logs flow (same format as Pi). */
+    fun postLocalDetections(detectionsJson: String) {
+        val msg = """{"type":"environment","source":"android","detections":$detectionsJson}"""
+        _logs.value = (_logs.value + msg).takeLast(100)
+        com.platinumoon.echovision.ml.LocalLlmProcessor.processDetections(
+            detectionsJson,
+            faceEngine?.listRegisteredFaces() ?: emptyList()
+        )
+    }
 
     fun forgetDevice() {
         sendCommand("FORGET_DEVICE")
@@ -351,4 +374,15 @@ object PiConnectionManager {
 
     private const val CHANNEL_ID         = "echovision_channel"
     private const val NOTIF_ID_STANDALONE = 1001
+
+    fun shutdown() {
+        scope.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        p2pManager?.shutdown()
+        p2pManager = null
+        faceEngine?.shutdown()
+        faceEngine = null
+        peripheral = null
+        _connectionStatus.value = "Disconnected"
+    }
 }

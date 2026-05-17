@@ -1,0 +1,4 @@
+# FaceNet 512-d embedding model — no class labels.
+# Input: 160x160 RGB face crop (float32, normalized to [-1,1])
+# Output: 512-d L2-normalized embedding vector
+# Similarity threshold: 0.82 (cosine)

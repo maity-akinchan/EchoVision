@@ -20,6 +20,7 @@ import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
 
 private const val TAG = "FaceRecognitionEngine"
 
@@ -36,13 +37,13 @@ class FaceRecognitionEngine(
 
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setMinFaceSize(0.1f)
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setMinFaceSize(0.15f)
             .build()
     )
 
     private var tflite: Interpreter? = null
-    private val registeredFaces = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+    private val registeredFaces = java.util.concurrent.ConcurrentHashMap<String, List<FloatArray>>()
 
     var lastUnrecognizedEmbedding: FloatArray? = null
     var lastUnrecognizedDirection: String = "center"
@@ -51,11 +52,13 @@ class FaceRecognitionEngine(
     private var processingJob: kotlinx.coroutines.Job? = null
     private var lastSpokenIdentity = ""
     private var lastSpokenTime = 0L
+    private val SIMILARITY_THRESHOLD = 0.82f
+    private val MIN_FACE_SIZE = 80
 
     init {
         tts = TextToSpeech(context, this)
         Thread {
-            loadModel()
+            validateAssetsAndLoadModel()
             loadRegisteredFaces()
         }.start()
     }
@@ -92,15 +95,26 @@ class FaceRecognitionEngine(
         try { tts?.setPitch(pitch.coerceIn(0.5f, 2.0f)) } catch (e: Exception) { Log.e(TAG, "Failed to set pitch", e) }
     }
 
-    // ── Model loading ─────────────────────────────────────────────────────────
-    private fun loadModel() {
+    // ── Model loading & Validation ────────────────────────────────────────────
+    private fun validateAssetsAndLoadModel() {
+        val assetName = "facenet.tflite"
+        // 1. Asset existence and length check
+        var assetExists = false
         try {
-            val buf = FileUtil.loadMappedFile(context, "facenet.tflite")
-            tflite = Interpreter(buf)
-            Log.d(TAG, "facenet.tflite loaded successfully")
+            context.assets.open(assetName).use { it.close(); assetExists = true }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load facenet.tflite: ${e.message}")
-            // Don't speak here as TTS might not be ready yet
+            throw IllegalStateException("Required ML asset $assetName is missing", e)
+        }
+        require(assetExists) { "Required ML asset $assetName is missing" }
+
+        // 2. Load model
+        try {
+            val buf = FileUtil.loadMappedFile(context, assetName)
+            tflite = Interpreter(buf)
+            Log.d(TAG, "$assetName loaded successfully")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load $assetName: ${e.message}")
+            throw IllegalStateException("Fatal initialization failure: Could not load $assetName", e)
         }
     }
 
@@ -108,7 +122,14 @@ class FaceRecognitionEngine(
         prefs.all.forEach { (name, value) ->
             if (value is String) {
                 try {
-                    registeredFaces[name] = value.split(",").map { it.toFloat() }.toFloatArray()
+                    val samples = value.split(";").mapNotNull { sample ->
+                        try {
+                            sample.split(",").map { it.toFloat() }.toFloatArray()
+                        } catch (_: Exception) { null }
+                    }
+                    if (samples.isNotEmpty()) {
+                        registeredFaces[name] = samples
+                    }
                 } catch (_: Exception) {}
             }
         }
@@ -116,8 +137,10 @@ class FaceRecognitionEngine(
 
     fun registerLastFace(name: String): Boolean {
         val emb = lastUnrecognizedEmbedding ?: return false
-        registeredFaces[name] = emb
-        prefs.edit().putString(name, emb.joinToString(",")).apply()
+        val existing = registeredFaces[name] ?: emptyList()
+        val updated = (existing + emb).takeLast(3)
+        registeredFaces[name] = updated
+        prefs.edit().putString(name, updated.joinToString(";") { it.joinToString(",") }).apply()
         return true
     }
 
@@ -127,6 +150,9 @@ class FaceRecognitionEngine(
     }
 
     fun listRegisteredFaces(): List<String> = registeredFaces.keys.toList()
+
+    /** Returns how many samples are stored for a given face. */
+    fun getSampleCount(name: String): Int = registeredFaces[name]?.size ?: 0
 
     // ── Image processing ──────────────────────────────────────────────────────
     fun processImage(bitmap: Bitmap, direction: String = "center") {
@@ -176,8 +202,20 @@ class FaceRecognitionEngine(
                     return@launch
                 }
 
+                // 3. Pick largest face and check quality
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
-                val faceCrop = cropBitmap(usedBitmap, face.boundingBox) ?: usedBitmap
+                val box = face.boundingBox
+                if (box.width() < MIN_FACE_SIZE || box.height() < MIN_FACE_SIZE) {
+                    Log.d(TAG, "Face too small (${box.width()}x${box.height()}) — skipping")
+                    return@launch
+                }
+
+                val faceCrop = cropBitmap(usedBitmap, box) ?: usedBitmap
+                if (!isFaceQualityOk(faceCrop)) {
+                    Log.d(TAG, "Face quality check failed — skipping")
+                    if (faceCrop !== usedBitmap && faceCrop !== processedBitmap) faceCrop.recycle()
+                    return@launch
+                }
 
                 val emb = getEmbedding(faceCrop)
                 if (emb == null) {
@@ -212,6 +250,25 @@ class FaceRecognitionEngine(
                 isProcessing.set(false)
             }
         }
+    }
+
+    /** Reject blurry or very dark face crops to avoid bad embeddings. */
+    private fun isFaceQualityOk(bitmap: Bitmap): Boolean {
+        val scaled = Bitmap.createScaledBitmap(bitmap, 64, 64, false)
+        val pixels = IntArray(64 * 64)
+        scaled.getPixels(pixels, 0, 64, 0, 0, 64, 64)
+        scaled.recycle()
+        var sum = 0.0
+        var sumSq = 0.0
+        for (px in pixels) {
+            val gray = (((px shr 16 and 0xFF) * 0.299) + ((px shr 8 and 0xFF) * 0.587) + ((px and 0xFF) * 0.114))
+            sum += gray
+            sumSq += gray * gray
+        }
+        val mean = sum / pixels.size
+        val variance = sumSq / pixels.size - mean * mean
+        // Reject if too dark (mean < 30) or too blurry (variance < 200)
+        return mean >= 30.0 && variance >= 200.0
     }
 
     private fun speak(text: String) {
@@ -293,11 +350,16 @@ class FaceRecognitionEngine(
     private fun recognizeFace(emb: FloatArray): String {
         var best = "Unrecognized"
         var maxSim = -1f
-        registeredFaces.forEach { (name, reg) ->
-            // Guard against size mismatch between fallback and model embeddings
-            if (reg.size != emb.size) return@forEach
-            val sim = cosineSimilarity(emb, reg)
-            if (sim > maxSim && sim > 0.78f) { maxSim = sim; best = name }
+        registeredFaces.forEach { (name, samples) ->
+            // Average similarity across all registered samples for this person
+            val avgSim = samples
+                .filter { it.size == emb.size }
+                .map { cosineSimilarity(emb, it) }
+                .average().toFloat()
+            if (avgSim > maxSim && avgSim > SIMILARITY_THRESHOLD) {
+                maxSim = avgSim
+                best = name
+            }
         }
         return best
     }

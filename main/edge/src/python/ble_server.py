@@ -45,6 +45,11 @@ class BLEServer:
         self.connected = False
         self.server = None
         self._ble_mac = None  # MAC of currently connected Android device
+        
+        # Rate limiting state
+        self._last_cmd_ts = 0
+        self._cmd_count = 0
+        
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.commands, a.tts):
             dirname = os.path.dirname(p)
@@ -63,7 +68,13 @@ class BLEServer:
     def _load(self):
         try:
             with open(self.sf) as f:
-                return {**DEFAULT, **json.load(f)}
+                settings = {**DEFAULT, **json.load(f)}
+                # Apply verbose logging setting
+                if settings.get("verbose_logging"):
+                    logging.getLogger().setLevel(logging.DEBUG)
+                else:
+                    logging.getLogger().setLevel(logging.INFO)
+                return settings
         except Exception:
             return dict(DEFAULT)
 
@@ -101,6 +112,18 @@ class BLEServer:
             raw = args[0].value
         try:
             val = raw.decode("utf-8").strip()
+            
+            # Simple token bucket / rate limiter (max 10 cmds per second)
+            now = time.time()
+            if now - self._last_cmd_ts < 1.0:
+                self._cmd_count += 1
+            else:
+                self._cmd_count = 1
+                self._last_cmd_ts = now
+            if self._cmd_count > 10:
+                log.warning("Rate limit exceeded for BLE commands, dropping message")
+                return raw
+                
             log.info(f"RX from Android: {val}")
 
             if val == "CONNECT":
@@ -168,6 +191,15 @@ class BLEServer:
                         json.dump({"ts": int(time.time())}, f)
                     log.info("OTA signal written")
 
+        except UnicodeDecodeError as e:
+            log.warning(f"RX unicode decode error: {e}")
+            self._notify(TX_UUID, json.dumps({"type": "error", "msg": "Invalid encoding"}))
+        except json.JSONDecodeError as e:
+            log.warning(f"RX JSON error: {e}")
+            self._notify(TX_UUID, json.dumps({"type": "error", "msg": "Invalid JSON payload"}))
+        except OSError as e:
+            log.warning(f"RX OS error (pipe broken?): {e}")
+            self._notify(TX_UUID, json.dumps({"type": "error", "msg": "Internal OS Error"}))
         except Exception as e:
             log.warning(f"RX error: {e}")
             self._notify(TX_UUID, json.dumps({"type": "error", "msg": str(e)}))
@@ -205,8 +237,13 @@ class BLEServer:
                                         self._reset_trigger(), self._loop)
                                 else:
                                     self._notify(TX_UUID, json.dumps(msg))
+                        except json.JSONDecodeError as e:
+                            log.debug(f"Detection parse JSON error: {e}")
                         except Exception as e:
-                            log.debug(f"Detection parse: {e}")
+                            log.debug(f"Detection unexpected error: {e}")
+            except FileNotFoundError:
+                log.warning("Detection pipe not found")
+                time.sleep(1)
             except Exception as e:
                 log.warning(f"Detection pipe error: {e}")
                 time.sleep(1)

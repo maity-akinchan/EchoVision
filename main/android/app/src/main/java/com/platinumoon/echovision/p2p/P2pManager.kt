@@ -30,9 +30,11 @@ private const val TOKEN_SIZE = 32  // HMAC-SHA256 = 32 bytes
  */
 class P2pManager(private val context: Context) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverJob: Job? = null
     private var currentServerSocket: ServerSocket? = null
+    
+    private val MAX_IMAGE_BYTES = 5_000_000 // 5 MB max
 
     // ── HMAC token validation ─────────────────────────────────────────────────
     private suspend fun verifyToken(received: ByteArray): Boolean {
@@ -166,6 +168,11 @@ class P2pManager(private val context: Context) {
                                        ((lenBuf[2].toInt() and 0xFF) shl 8)  or
                                         (lenBuf[3].toInt() and 0xFF)
 
+                        if (imageLen <= 0 || imageLen > MAX_IMAGE_BYTES) {
+                            Log.e(TAG, "Invalid image length: $imageLen (max: $MAX_IMAGE_BYTES). Rejecting.")
+                            return
+                        }
+
                         Log.d(TAG, "Receiving image ($imageLen bytes)…")
 
                         // ── Read exact image bytes ───────────────────────────
@@ -177,7 +184,14 @@ class P2pManager(private val context: Context) {
                             imgPos += n
                         }
 
-                        // ── Decode + callback ────────────────────────────────
+                        // ── Decode + callback (with bounds check) ─────────────
+                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(imgBuf, 0, imgPos, options)
+                        if (options.outWidth <= 0 || options.outHeight <= 0 || options.outWidth > 4096 || options.outHeight > 4096) {
+                            Log.e(TAG, "Invalid image dimensions: ${options.outWidth}x${options.outHeight}. Rejecting.")
+                            return
+                        }
+                        
                         val bitmap = BitmapFactory.decodeByteArray(imgBuf, 0, imgPos)
                         if (bitmap != null) {
                             withContext(Dispatchers.Main) { onImageReceived(bitmap) }
@@ -211,5 +225,10 @@ class P2pManager(private val context: Context) {
             // Ignore
         }
         currentServerSocket = null
+    }
+
+    fun shutdown() {
+        cancel()
+        scope.cancel()
     }
 }
