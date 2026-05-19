@@ -129,7 +129,7 @@ object LocalLlmProcessor {
                 // Greedy: pick argmax at last real position
                 val pos = (ctx.size - 1).coerceAtLeast(0)
                 val logits = outputBuf[0][pos]
-                val nextToken = logits.indices.maxByOrNull { logits[it] } ?: break
+                val nextToken = logits.indices.maxByOrNull { logits[it] } ?: 0
 
                 // Stop at EOS (50256) or newline token
                 if (nextToken == 50256) return@repeat
@@ -215,13 +215,14 @@ object LocalLlmProcessor {
                 val newWord = mutableListOf<String>()
                 var i = 0
                 while (i < word.size) {
-                    val j = word.indexOf(first, i)
+                    val j = word.subList(i, word.size).indexOf(first)
                     if (j == -1) { newWord.addAll(word.subList(i, word.size)); break }
-                    newWord.addAll(word.subList(i, j))
-                    if (j < word.size - 1 && word[j + 1] == second) {
-                        newWord.add(first + second); i = j + 2
+                    val actualJ = i + j
+                    newWord.addAll(word.subList(i, actualJ))
+                    if (actualJ < word.size - 1 && word[actualJ + 1] == second) {
+                        newWord.add(first + second); i = actualJ + 2
                     } else {
-                        newWord.add(word[j]); i = j + 1
+                        newWord.add(word[actualJ]); i = actualJ + 1
                     }
                 }
                 word = newWord
