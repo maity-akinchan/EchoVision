@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.gpu.GpuDelegate
 import org.tensorflow.lite.support.common.FileUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -30,7 +31,15 @@ class AndroidInferenceEngine(private val context: Context) {
     private fun loadYoloModel() {
         try {
             val modelBuffer = FileUtil.loadMappedFile(context, "yolox.tflite")
-            yoloInterpreter = Interpreter(modelBuffer)
+            val options = Interpreter.Options()
+            try {
+                // Bolt: Enable GPU acceleration if supported
+                options.addDelegate(GpuDelegate())
+                Log.i(TAG, "GPU delegate enabled for YOLO model")
+            } catch (e: Exception) {
+                Log.w(TAG, "GPU delegate failed, falling back to CPU: ${e.message}")
+            }
+            yoloInterpreter = Interpreter(modelBuffer, options)
             loadLabels()
             Log.i(TAG, "YOLO model loaded successfully")
         } catch (e: Exception) {
@@ -126,9 +135,15 @@ class AndroidInferenceEngine(private val context: Context) {
         val boxZero = 51
         val scoreScale = 0.00381f
         
+        // Bolt: Pre-calculate quantized threshold for faster filtering
+        // 0.45 / 0.00381 = 118.11 -> 119
+        val scoreThresholdQuantized = 119
+
         for (i in 0 until 8400) {
-            val score = (scores[i].toInt() and 0xFF) * scoreScale
-            if (score < CONF_THRESHOLD) continue
+            val scoreRaw = scores[i].toInt() and 0xFF
+            if (scoreRaw < scoreThresholdQuantized) continue
+
+            val score = scoreRaw * scoreScale
             
             val cx = ((boxes[i][0].toInt() and 0xFF) - boxZero) * boxScale
             val cy = ((boxes[i][1].toInt() and 0xFF) - boxZero) * boxScale
