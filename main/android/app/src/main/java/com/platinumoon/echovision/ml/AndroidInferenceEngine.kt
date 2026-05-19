@@ -125,10 +125,18 @@ class AndroidInferenceEngine(private val context: Context) {
         val boxScale = 4.416f
         val boxZero = 51
         val scoreScale = 0.00381f
+
+        // Optimized: pre-calculate quantized threshold to filter in uint8 domain.
+        // This avoids float multiplication for all 8400 candidates.
+        val qThreshold = (CONF_THRESHOLD / scoreScale).let {
+            kotlin.math.ceil(it).toInt()
+        }
         
         for (i in 0 until 8400) {
-            val score = (scores[i].toInt() and 0xFF) * scoreScale
-            if (score < CONF_THRESHOLD) continue
+            val rawScore = scores[i].toInt() and 0xFF
+            if (rawScore < qThreshold) continue
+
+            val score = rawScore * scoreScale
             
             val cx = ((boxes[i][0].toInt() and 0xFF) - boxZero) * boxScale
             val cy = ((boxes[i][1].toInt() and 0xFF) - boxZero) * boxScale
