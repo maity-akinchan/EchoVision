@@ -165,9 +165,9 @@ start_inference_stack() {
     P2P_PID=$!
     log "  Started p2p_bridge.py (PID: $P2P_PID)"
 
-    # Notify Android engines are now running via a trigger file
+    # Notify Android engines are now running via the detections pipe
     printf '{"type":"engines_status","running":true}\n' \
-        > /tmp/echovision/ble_notify.trigger 2>/dev/null || true
+        > /tmp/echovision/detections.pipe 2>/dev/null || true
     log "▶ Inference stack up (INF=$INF_PID, P2P=$P2P_PID, SPEAK=$SPEAK_PID)"
 }
 
@@ -178,7 +178,7 @@ stop_inference_stack() {
     [ "$P2P_PID"   -ne 0 ] && { kill "$P2P_PID"   2>/dev/null || true; }
     INF_PID=0; P2P_PID=0
     printf '{"type":"engines_status","running":false}\n' \
-        > /tmp/echovision/ble_notify.trigger 2>/dev/null || true
+        > /tmp/echovision/detections.pipe 2>/dev/null || true
     log "■ Inference stack stopped. BLE stack remains active."
 }
 
