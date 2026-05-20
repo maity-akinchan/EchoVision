@@ -113,7 +113,7 @@ class InferenceEngine:
                 if ret and frame is not None and frame.size > 0:
                     # Rotate 90° counter-clockwise (left) to correct physical camera mounting
                     frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
-                    self._frame_buffer.append(frame)
+                    self._frame_buffer.append((time.time(), frame))
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:
                         self._cam_failures = 0
@@ -571,7 +571,11 @@ class InferenceEngine:
         """Read the latest frame from the shared buffer."""
         for _ in range(retries):
             if self._frame_buffer:
-                return True, self._frame_buffer[0]
+                ts, frame = self._frame_buffer[0]
+                age = time.time() - ts
+                if age > 5.0:
+                    log.warning(f"Frame is stale ({age:.1f}s old). Camera worker might be stuck or failing.")
+                return True, frame
             time.sleep(0.1)
         return False, None
 
@@ -675,11 +679,19 @@ class InferenceEngine:
             self._handle_live_stream()
             return
 
-        if not self.settings.get("inference_running", True) or not self.interpreter:
+        is_running = self.settings.get("inference_running", True)
+        if not is_running or not self.interpreter:
+            if not is_running:
+                log.debug("Inference paused via settings")
+            if not self.interpreter:
+                log.error("Inference paused: interpreter not loaded")
             time.sleep(0.5); return
 
-        idle = time.time() - self.last_motion
-        if idle > self.settings.get("deep_sleep_threshold", 30.0):
+        now = time.time()
+        force_check = (now - self._last_forced_check) >= self._forced_check_interval
+        idle = now - self.last_motion
+
+        if idle > self.settings.get("deep_sleep_threshold", 30.0) and not force_check:
             if not self.deep_sleep:
                 self.deep_sleep = True
                 log.info(f"Deep sleep — idle {idle:.0f}s")
@@ -687,20 +699,26 @@ class InferenceEngine:
             ok, frame = self._safe_read(retries=1)
             if ok: self._motion(frame)
             return
+            
+        if force_check and self.deep_sleep:
+            log.info("Waking up from deep sleep for forced check")
+            self.deep_sleep = False
 
         delay = self.settings.get("inference_delay", 0.05)
         ok, frame = self._safe_read(retries=3)
-        if not ok: time.sleep(1.0); return
+        if not ok: 
+            log.warning("Failed to read frame from camera worker")
+            time.sleep(1.0); return
 
         motion_detected = self._motion(frame)
-        # BUG 1 FIX: Bypass motion gate for first detection and periodic forced checks
-        now = time.time()
-        force_check = (now - self._last_forced_check) >= self._forced_check_interval
+        
         if not motion_detected and self._first_detection_announced and not force_check:
             time.sleep(delay)
             return
+            
         if force_check:
             self._last_forced_check = now
+            log.debug("Performing forced check")
 
         # Dispatch to the correct model postprocessor
         if self.model_name.startswith("mobilenet"):
