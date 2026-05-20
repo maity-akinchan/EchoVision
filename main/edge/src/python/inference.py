@@ -389,16 +389,46 @@ class InferenceEngine:
         return (tensor.astype(np.float32) - z) * s
 
     def _postprocess(self, boxes_r, scores_r, cls_r):
-        boxes  = self._deq(boxes_r,  self.output_details[0]["quantization_parameters"])[0]
-        scores = self._deq(scores_r, self.output_details[1]["quantization_parameters"])[0]
-        cls    = cls_r[0].astype(np.int32)
+        """Optimized YOLOX post-processing: filter in quantized domain first."""
+        # 1. Calculate quantized threshold (0.45)
+        sqp = self.output_details[1]["quantization_parameters"]
+        s_scale = sqp.get("scales", [sqp.get("scale", 1.0)])[0]
+        s_zero  = sqp.get("zero_points", [sqp.get("zero_point", 0)])[0]
+        q_thresh = int(np.ceil(0.45 / s_scale + s_zero))
+
+        # 2. Filter in quantized domain using NumPy boolean indexing
+        valid_mask = scores_r[0] >= q_thresh
+        indices = np.where(valid_mask)[0]
+
+        if len(indices) == 0:
+            return []
+
+        # 3. Only dequantize what we need
+        scores_q = scores_r[0][indices]
+        scores = (scores_q.astype(np.float32) - s_zero) * s_scale
+
+        bqp = self.output_details[0]["quantization_parameters"]
+        b_scale = bqp.get("scales", [bqp.get("scale", 1.0)])[0]
+        b_zero  = bqp.get("zero_points", [bqp.get("zero_point", 0)])[0]
+
+        boxes_q = boxes_r[0][indices]
+        boxes = (boxes_q.astype(np.float32) - b_zero) * b_scale
+
+        cls = cls_r[0][indices].astype(np.int32)
+
         out = []
-        for i in range(len(scores)):
-            sc = float(scores[i])
+        # Optimization: Converting to lists before iteration is faster for small detection sets
+        scores_list = scores.tolist()
+        boxes_list = boxes.tolist()
+        cls_list = cls.tolist()
+
+        for i in range(len(scores_list)):
+            sc = scores_list[i]
+            # Final check with float threshold to handle rounding precision
             if sc < 0.45: continue
-            cid = int(cls[i])
+            cid = cls_list[i]
             label = self.labels[cid] if cid < len(self.labels) else "unknown"
-            cx, cy, w, h = boxes[i]
+            cx, cy, w, h = boxes_list[i]
             xmin = max(0.0, (cx - w/2) / 640.0)
             xmax = min(1.0, (cx + w/2) / 640.0)
             ymin = max(0.0, (cy - h/2) / 640.0)
