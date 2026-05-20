@@ -76,6 +76,7 @@ class InferenceEngine:
         self._last_stream_frame = 0.0
         self._stream_host = self.settings.get("stream_host", "192.168.49.1")
         self._stream_port = self.settings.get("stream_port", 8989)
+        self._last_stream_connect_attempt = 0.0
         self._setup_gpio()
         # Ensure pipes exist (mkfifo) if running standalone
         for p in (a.detections, a.tts, a.commands):
@@ -503,26 +504,26 @@ class InferenceEngine:
             if persons:
                 self._save_person_crop(frame, persons[0])
 
-        # Standalone TTS only when Android is NOT connected
-        if not self.android_connected:
-            # High-priority announcements first
-            for d in high_priority:
-                if d["label"] == "traffic light":
-                    color = d.get("traffic_light_color", "")
-                    color_str = f" — {color}" if color else ""
-                    self._tts(f"Traffic light ahead{color_str}")
-                elif d["label"] == "stop sign":
-                    self._tts(f"Stop sign to the {d['direction']}")
+        # Object-detection speech is owned by the edge device. Android may add
+        # face-recognition speech later, but it should not be required for basic
+        # environment announcements.
+        for d in high_priority:
+            if d["label"] == "traffic light":
+                color = d.get("traffic_light_color", "")
+                color_str = f", {color}" if color else ""
+                self._tts(f"Traffic light ahead{color_str}")
+            elif d["label"] == "stop sign":
+                self._tts(f"Stop sign to the {d['direction']}")
 
-            # Normal announcements (skip if we already announced high-priority)
-            if not high_priority:
-                persons = [d for d in dets if d["label"] == "person"]
-                if persons:
-                    best = max(persons, key=lambda d: d["confidence"])
-                    self._tts(f"Person detected {best['proximity']} to the {best['direction']}")
-                elif dets:
-                    top = max(dets, key=lambda d: d["confidence"])
-                    self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
+        # Normal announcements (skip if we already announced high-priority)
+        if not high_priority:
+            persons = [d for d in dets if d["label"] == "person"]
+            if persons:
+                best = max(persons, key=lambda d: d["confidence"])
+                self._tts(f"Person detected {best['proximity']} to the {best['direction']}")
+            elif dets:
+                top = max(dets, key=lambda d: d["confidence"])
+                self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
 
     def _save_person_crop(self, frame: np.ndarray, det: dict) -> None:
         """Save a padded bounding-box crop of the detected person for P2P transfer.
@@ -624,6 +625,10 @@ class InferenceEngine:
 
         # Establish TCP connection on first call (or reconnect on failure)
         if self._stream_sock is None:
+            now = time.time()
+            if now - self._last_stream_connect_attempt < 3.0:
+                return
+            self._last_stream_connect_attempt = now
             host = self.settings.get("stream_host", self._stream_host)
             port = self._stream_port
             log.info(f"Connecting to stream receiver at {host}:{port}…")
@@ -635,7 +640,6 @@ class InferenceEngine:
                 log.info(f"Stream connected to {host}:{port}")
             except Exception as e:
                 log.warning(f"Stream connect failed: {e} — retrying in 3s")
-                time.sleep(3.0)
                 return
 
         now = time.time()
@@ -674,10 +678,16 @@ class InferenceEngine:
     def _step(self):
         self._check_settings(); self._drain_cmds()
 
-        # BUG 2 FIX: Handle live stream mode
+        # Stream preview frames opportunistically without stealing the edge
+        # inference/TTS loop. Connection failures are throttled in
+        # _handle_live_stream so detections keep running even when Android's
+        # preview receiver is not open.
         if self.settings.get("live_stream", False):
             self._handle_live_stream()
-            return
+        elif self._stream_sock is not None:
+            try: self._stream_sock.close()
+            except Exception: pass
+            self._stream_sock = None
 
         is_running = self.settings.get("inference_running", True)
         if not is_running or not self.interpreter:

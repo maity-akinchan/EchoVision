@@ -18,12 +18,15 @@ import com.platinumoon.echovision.ml.OcrProcessor
 import com.platinumoon.echovision.p2p.P2pManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.Locale
 
 private const val TAG = "PiConnectionManager"
 private const val HEARTBEAT_TIMEOUT_MS = 12_000L
 private const val RECONNECT_DELAYS_MS  = 3_000L
+private const val DETECTION_SPEECH_INTERVAL_MS = 5_000L
 
 object PiConnectionManager {
 
@@ -38,9 +41,12 @@ object PiConnectionManager {
     private var p2pManager: P2pManager? = null
     var faceEngine: FaceRecognitionEngine? = null
     private var reinforcementEngine: com.platinumoon.echovision.ml.ReinforcementEngine? = null
+    private var lastDetectionSpeechMs = 0L
+    private var lastDetectionSpeech = ""
 
     private var appContext: Context? = null
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeMutex = Mutex()
 
     private val _logs             = MutableStateFlow<List<String>>(emptyList())
     private val _connectionStatus = MutableStateFlow("Disconnected")
@@ -136,7 +142,9 @@ object PiConnectionManager {
                     attempt = 0
 
                     // Send CONNECT command + get MAC for pair_confirm
-                    peri.write(rxChar, "CONNECT".toByteArray(), WriteType.WithResponse)
+                    writeMutex.withLock {
+                        peri.write(rxChar, "CONNECT".toByteArray(), WriteType.WithResponse)
+                    }
 
                     // Send language setting
                     val prefs = PreferencesManager.getInstance(appContext!!)
@@ -160,6 +168,10 @@ object PiConnectionManager {
                     val j1 = launch { observeTrigger(peri) }
                     val j2 = launch { observeTx(peri) }
                     val j3 = launch { heartbeatWatchdog() }
+
+                    if (prefs.edgeInferenceEnabled.firstOrNull() != false) {
+                        startEngines()
+                    }
 
                     // Wait for disconnect
                     peri.state.first { it is State.Disconnected }
@@ -255,8 +267,9 @@ object PiConnectionManager {
                         try {
                             val dets = json.optJSONArray("detections")
                             if (dets != null && dets.length() > 0) {
+                                val detsJson = dets.toString()
                                 com.platinumoon.echovision.ml.LocalLlmProcessor.processDetections(
-                                    dets.toString(),
+                                    detsJson,
                                     faceEngine?.listRegisteredFaces() ?: emptyList()
                                 )
                             }
@@ -308,10 +321,12 @@ object PiConnectionManager {
     // ── Send helpers ──────────────────────────────────────────────────────────
     fun sendCommand(json: String) {
         scope.launch {
-            try {
-                peripheral?.write(rxChar, json.toByteArray(), WriteType.WithResponse)
-            } catch (e: Exception) {
-                Log.e(TAG, "sendCommand failed: ${e.message}")
+            writeMutex.withLock {
+                try {
+                    peripheral?.write(rxChar, json.toByteArray(), WriteType.WithResponse)
+                } catch (e: Exception) {
+                    Log.e(TAG, "sendCommand failed: ${e.message}")
+                }
             }
         }
     }
@@ -364,6 +379,7 @@ object PiConnectionManager {
             detectionsJson,
             faceEngine?.listRegisteredFaces() ?: emptyList()
         )
+        announceDetections(detectionsJson)
     }
 
     fun forgetDevice() {
@@ -388,14 +404,69 @@ object PiConnectionManager {
     }
 
     fun setLiveStreamMode(enabled: Boolean) {
+        if (enabled && _enginesRunning.value != "true" && _enginesRunning.value != "starting") {
+            startEngines()
+        }
+        val data = JSONObject().apply {
+            put("inference_running", true)
+            put("live_stream", enabled)
+            if (enabled) {
+                getLocalIpAddress()?.let { put("stream_host", it) }
+                put("stream_port", 8989)
+            }
+        }
         sendCommand(JSONObject().apply {
             put("action", "update_settings")
-            put("data", JSONObject().apply {
-                put("inference_running", !enabled)
-                put("live_stream", enabled)
-            })
+            put("data", data)
         }.toString())
         _activeFeature.value = if (enabled) "Hub Inference (Live)" else "Edge Inference"
+    }
+
+    private fun announceDetections(detectionsJson: String) {
+        val text = buildDetectionSpeech(detectionsJson) ?: return
+        val now = System.currentTimeMillis()
+        val changed = text != lastDetectionSpeech
+        if (!changed && now - lastDetectionSpeechMs < DETECTION_SPEECH_INTERVAL_MS) return
+        if (changed && now - lastDetectionSpeechMs < 1_500L) return
+
+        lastDetectionSpeech = text
+        lastDetectionSpeechMs = now
+
+        if (_connectionStatus.value == "Connected") {
+            sendTtsCommand(text)
+        } else {
+            faceEngine?.speakLocal(text)
+        }
+    }
+
+    private fun buildDetectionSpeech(detectionsJson: String): String? {
+        return try {
+            val arr = org.json.JSONArray(detectionsJson)
+            if (arr.length() == 0) return null
+
+            val detections = (0 until arr.length()).map { arr.getJSONObject(it) }
+            val chosen = detections.firstOrNull { it.optString("label") == "traffic light" }
+                ?: detections.firstOrNull { it.optString("label") == "stop sign" }
+                ?: detections.firstOrNull { it.optString("label") == "person" }
+                ?: detections.maxByOrNull { it.optDouble("confidence", 0.0) }
+                ?: return null
+
+            val label = chosen.optString("label", "object")
+            val direction = chosen.optString("direction", "ahead")
+            val proximity = chosen.optString("proximity", "nearby")
+            when (label) {
+                "traffic light" -> {
+                    val color = chosen.optString("traffic_light_color", "")
+                    if (color.isBlank()) "Traffic light ahead" else "Traffic light ahead, $color"
+                }
+                "stop sign" -> "Stop sign to the $direction"
+                "person" -> "Person detected $proximity to the $direction"
+                else -> "${label.replaceFirstChar { it.uppercaseChar() }} detected $proximity to the $direction"
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Could not build detection speech: ${e.message}")
+            null
+        }
     }
 
     // ── Room DB persistence ───────────────────────────────────────────────────
@@ -441,6 +512,7 @@ object PiConnectionManager {
     }
 
     private fun getLocalIpAddress(): String? {
+        var wlanIp: String? = null
         try {
             val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
@@ -450,9 +522,19 @@ object PiConnectionManager {
                     val addr = addresses.nextElement()
                     if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
                         val ip = addr.hostAddress
-                        // Prefer Wi-Fi or P2P interfaces to avoid mobile data IPs
-                        if (iface.name.contains("wlan") || iface.name.contains("p2p")) {
+                        val name = iface.name.lowercase(Locale.US)
+
+                        // Absolute priority: Wi-Fi Direct interface
+                        if (name.contains("p2p")) {
                             return ip
+                        }
+                        // Secondary priority: Hotspot interface
+                        if (name.contains("swlan") || name.contains("ap")) {
+                            return ip
+                        }
+                        // Fallback: regular Wi-Fi client interface
+                        if (name.contains("wlan")) {
+                            wlanIp = ip
                         }
                     }
                 }
@@ -460,7 +542,7 @@ object PiConnectionManager {
         } catch (ex: Exception) {
             Log.e(TAG, "Failed to get local IP: ${ex.message}")
         }
-        return null
+        return wlanIp
     }
 
     private const val CHANNEL_ID         = "echovision_channel"

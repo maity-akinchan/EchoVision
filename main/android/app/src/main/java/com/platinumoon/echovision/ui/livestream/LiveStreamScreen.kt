@@ -35,6 +35,7 @@ import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ml.AndroidInferenceEngine
 import kotlinx.coroutines.*
 import java.io.DataInputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executors
 
@@ -55,6 +56,8 @@ fun LiveStreamScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { PreferencesManager.getInstance(context) }
     val edgeEnabled by prefs.edgeInferenceEnabled.collectAsState(initial = true)
+    val logs by PiConnectionManager.logs.collectAsState()
+    val edgeDetections = remember(logs) { parseLatestEdgeDetections(logs) }
 
     var isLiveStreaming by remember { mutableStateOf(false) }
     var latestFrame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -65,14 +68,18 @@ fun LiveStreamScreen() {
 
     val inferenceEngine = remember { AndroidInferenceEngine(context) }
     val scope = rememberCoroutineScope()
+    val currentIsLiveStreaming by rememberUpdatedState(isLiveStreaming)
+    val currentEdgeEnabled by rememberUpdatedState(edgeEnabled)
+    val currentServerJob by rememberUpdatedState(serverJob)
+    val currentLatestFrame by rememberUpdatedState(latestFrame)
 
     DisposableEffect(Unit) {
         onDispose {
-            serverJob?.cancel()
-            if (isLiveStreaming && edgeEnabled) {
+            currentServerJob?.cancel()
+            if (currentIsLiveStreaming && currentEdgeEnabled) {
                 PiConnectionManager.setLiveStreamMode(false)
             }
-            latestFrame?.recycle()
+            currentLatestFrame?.recycle()
             inferenceEngine.shutdown()
         }
     }
@@ -91,7 +98,7 @@ fun LiveStreamScreen() {
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            if (edgeEnabled) "Wi-Fi Direct stream from Pi. Disables edge inference while active."
+            if (edgeEnabled) "Wi-Fi Direct stream from Pi. Edge inference and speech stay active."
             else "Android camera with on-device YOLO inference.",
             style = MaterialTheme.typography.bodySmall,
             color = Color.Gray,
@@ -101,32 +108,31 @@ fun LiveStreamScreen() {
 
         Button(
             onClick = {
-                isLiveStreaming = !isLiveStreaming
+                val starting = !isLiveStreaming
+                isLiveStreaming = starting
                 if (edgeEnabled) {
-                    PiConnectionManager.setLiveStreamMode(isLiveStreaming)
-                    if (isLiveStreaming) {
+                    if (starting) {
                         statusMsg = "Starting TCP server on port $STREAM_PORT…"
+                        frameCount = 0
+                        detections = emptyList()
+                        serverJob?.cancel()
                         serverJob = scope.launch(Dispatchers.IO) {
                             runStreamServer(
+                                onListening = {
+                                    PiConnectionManager.setLiveStreamMode(true)
+                                },
                                 onFrame = { bitmap ->
-                                    // Run inference on each received frame
-                                    val dets = inferenceEngine.detectObjects(bitmap)
-                                    latestFrame?.recycle()
-                                    latestFrame = bitmap
-                                    detections = dets
-                                    frameCount++
-                                    // Feed face engine if person detected
-                                    if (dets.any { it.label == "person" }) {
-                                        PiConnectionManager.faceEngine?.processImage(
-                                            bitmap.copy(bitmap.config ?: android.graphics.Bitmap.Config.ARGB_8888, false),
-                                            dets.first { it.label == "person" }.direction
-                                        )
+                                    withContext(Dispatchers.Main) {
+                                        latestFrame?.recycle()
+                                        latestFrame = bitmap
+                                        frameCount++
                                     }
                                 },
-                                onStatus = { statusMsg = it }
+                                onStatus = { status -> scope.launch { statusMsg = status } }
                             )
                         }
                     } else {
+                        PiConnectionManager.setLiveStreamMode(false)
                         serverJob?.cancel()
                         serverJob = null
                         latestFrame?.recycle()
@@ -135,6 +141,12 @@ fun LiveStreamScreen() {
                         detections = emptyList()
                         statusMsg = "Stopped"
                     }
+                } else if (starting) {
+                    statusMsg = "Android camera inference running"
+                } else {
+                    detections = emptyList()
+                    frameCount = 0
+                    statusMsg = "Stopped"
                 }
             },
             colors = ButtonDefaults.buttonColors(
@@ -169,7 +181,7 @@ fun LiveStreamScreen() {
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
                     )
-                    DetectionOverlay(detections = detections, modifier = Modifier.fillMaxSize())
+                    DetectionOverlay(detections = edgeDetections, modifier = Modifier.fillMaxSize())
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = Color.White)
@@ -180,7 +192,7 @@ fun LiveStreamScreen() {
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                "Frames: $frameCount | Detections: ${detections.size}",
+                "Frames: $frameCount | Detections: ${edgeDetections.size}",
                 style = MaterialTheme.typography.labelMedium,
                 color = Color(0xFF4CAF50),
                 modifier = Modifier.semantics { contentDescription = "Frames received: $frameCount" }
@@ -188,16 +200,16 @@ fun LiveStreamScreen() {
         }
 
         // ── Mode 2: Android camera with on-device inference ───────────────
-        if (!edgeEnabled) {
+        if (!edgeEnabled && isLiveStreaming) {
             AndroidCameraInference(
                 inferenceEngine = inferenceEngine,
                 onDetections = { dets ->
                     detections = dets
                     frameCount++
-                    if (dets.any { it.label == "person" }) {
+                    if (dets.isNotEmpty()) {
                         // Notify connection manager about local detections
                         val detectionsJson = dets.joinToString(",", "[", "]") { d ->
-                            """{"label":"${d.label}","confidence":${d.confidence},"direction":"${d.direction}","proximity":"${d.proximity}"}"""
+                            detectionToJson(d)
                         }
                         // Post to logs so StatusScreen can show them
                         PiConnectionManager.postLocalDetections(detectionsJson)
@@ -219,6 +231,12 @@ fun LiveStreamScreen() {
                 "Edge inference is managing the environment natively to save power.",
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { contentDescription = "Edge inference mode active" }
+            )
+        } else if (!isLiveStreaming && !edgeEnabled) {
+            Text(
+                "Android inference is paused.",
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { contentDescription = "Android inference paused" }
             )
         }
     }
@@ -268,8 +286,10 @@ private fun AndroidCameraInference(
                         val dets = inferenceEngine.detectObjects(bitmap)
                         bitmap.recycle()
                         imageProxy.close()
-                        detections = dets
-                        onDetections(dets)
+                        ContextCompat.getMainExecutor(ctx).execute {
+                            detections = dets
+                            onDetections(dets)
+                        }
                     }
                     try {
                         cameraProvider.unbindAll()
@@ -333,15 +353,20 @@ private fun DetectionOverlay(
  * TCP server that accepts one connection from the Pi and reads length-prefixed JPEG frames.
  */
 private suspend fun runStreamServer(
+    onListening: suspend () -> Unit,
     onFrame: suspend (android.graphics.Bitmap) -> Unit,
     onStatus: (String) -> Unit
 ) {
     var server: ServerSocket? = null
     try {
-        server = ServerSocket(STREAM_PORT)
-        server.reuseAddress = true
+        server = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress("0.0.0.0", STREAM_PORT))
+        }
         server.soTimeout = 0
         onStatus("Listening on port $STREAM_PORT — waiting for Pi…")
+
+        onListening()
 
         while (currentCoroutineContext().isActive) {
             val socket = server.accept()
@@ -355,7 +380,7 @@ private suspend fun runStreamServer(
                     input.readFully(buf)
                     val bitmap = BitmapFactory.decodeByteArray(buf, 0, len)
                     if (bitmap != null) {
-                        withContext(Dispatchers.Main) { onFrame(bitmap) }
+                        onFrame(bitmap)
                     }
                 }
             } catch (e: Exception) {
@@ -371,4 +396,35 @@ private suspend fun runStreamServer(
     } finally {
         try { server?.close() } catch (_: Exception) {}
     }
+}
+
+private fun detectionToJson(d: AndroidInferenceEngine.Detection): String =
+    org.json.JSONObject().apply {
+        put("label", d.label)
+        put("confidence", d.confidence)
+        put("direction", d.direction)
+        put("proximity", d.proximity)
+        put("box", org.json.JSONArray(d.box))
+    }.toString()
+
+private fun parseLatestEdgeDetections(logs: List<String>): List<AndroidInferenceEngine.Detection> {
+    val latest = logs.asReversed().firstOrNull {
+        it.contains("\"type\"") && it.contains("environment") && !it.contains("\"source\":\"android\"")
+    } ?: return emptyList()
+
+    return runCatching {
+        val arr = org.json.JSONObject(latest).optJSONArray("detections") ?: return emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val box = obj.optJSONArray("box") ?: return@mapNotNull null
+            if (box.length() < 4) return@mapNotNull null
+            AndroidInferenceEngine.Detection(
+                label = obj.optString("label", "object"),
+                confidence = obj.optDouble("confidence", 0.0).toFloat(),
+                box = FloatArray(4) { idx -> box.optDouble(idx, 0.0).toFloat() },
+                direction = obj.optString("direction", "center"),
+                proximity = obj.optString("proximity", "near")
+            )
+        }
+    }.getOrDefault(emptyList())
 }
