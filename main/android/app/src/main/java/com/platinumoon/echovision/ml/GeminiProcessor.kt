@@ -178,22 +178,18 @@ object GeminiProcessor {
             if (!value.isNullOrBlank() && value != "null") return value
         } catch (_: Exception) {}
 
-        // Fallback: read from EncryptedSharedPreferences
-        try {
-            val prefs = context.getSharedPreferences("echovision_secure", Context.MODE_PRIVATE)
-            val key = prefs.getString("gemini_api_key", null)
-            if (!key.isNullOrBlank()) return key
-        } catch (_: Exception) {}
-
-        return null
+        // Fallback: read from EncryptedSharedPreferences (same store as device secrets)
+        return try {
+            val prefs = PreferencesManager.getInstance(context)
+            prefs.getGeminiApiKey()
+        } catch (_: Exception) { null }
     }
 
     /**
-     * Save API key to SharedPreferences (for runtime configuration from Settings).
-     * Production apps should use EncryptedSharedPreferences.
+     * Save API key to EncryptedSharedPreferences (AES-256 GCM).
+     * The key is stored inside the same encrypted store as the device pairing secret.
      */
     fun saveApiKey(context: Context, key: String) {
-        context.getSharedPreferences("echovision_secure", Context.MODE_PRIVATE)
-            .edit().putString("gemini_api_key", key).apply()
+        PreferencesManager.getInstance(context).saveGeminiApiKey(key)
     }
 }

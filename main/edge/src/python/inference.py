@@ -9,7 +9,7 @@ Deps (ALL zero compilation):
   python3-gpiozero     — APT system package (apt: zero compilation)
   python3-lgpio        — APT system package (backend for gpiozero)
 """
-import argparse, base64, cv2, gc, json, logging, os, select, time, threading, subprocess
+import argparse, cv2, gc, json, logging, os, select, time, threading, subprocess
 from collections import deque
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
@@ -111,6 +111,8 @@ class InferenceEngine:
             try:
                 ret, frame = self.cap.read()
                 if ret and frame is not None and frame.size > 0:
+                    # Rotate 90° counter-clockwise (left) to correct physical camera mounting
+                    frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
                     self._frame_buffer.append(frame)
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:
@@ -322,7 +324,7 @@ class InferenceEngine:
             frames_required = self.settings.get("consecutive_frames_required", 3)
             
             if self.consecutive_scene_frames >= frames_required and (now - self.last_scene_change) > cooldown:
-                log.info(f"Scene moved detected (score: {scene_score:.2f})")
+                log.info(f"Scene change detected (score: {scene_score:.2f})")
                 self.scene_id += 1
                 self.last_scene_change = now
                 self._first_detection_announced = False
@@ -522,20 +524,39 @@ class InferenceEngine:
                     top = max(dets, key=lambda d: d["confidence"])
                     self._tts(f"{top['label']} detected {top['proximity']} to the {top['direction']}")
 
-    def _save_person_crop(self, frame, det):
-        """Save the FULL frame for P2P transfer to Android."""
+    def _save_person_crop(self, frame: np.ndarray, det: dict) -> None:
+        """Save a padded bounding-box crop of the detected person for P2P transfer.
+
+        Uses the detection's normalised box [ymin, xmin, ymax, xmax] to extract
+        just the person region.  A 15% padding is added on each side so that the
+        face sits well within the crop — FaceRecognitionEngine on Android crops
+        the upper 50 % of this image to isolate the head.
+        """
         try:
-            crop_dir = "/tmp/echovision"
-            os.makedirs(crop_dir, exist_ok=True)
-            path = os.path.join(crop_dir, "person_crop.jpg")
-            
-            # Save the full frame instead of the person crop!
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            
+            h, w = frame.shape[:2]
+            ymin, xmin, ymax, xmax = det["box"]
+            # Convert normalised coords → pixel coords
+            x1 = int(xmin * w)
+            y1 = int(ymin * h)
+            x2 = int(xmax * w)
+            y2 = int(ymax * h)
+            # Add 15 % padding so the face is not clipped at the top edge
+            pad_x = int((x2 - x1) * 0.15)
+            pad_y = int((y2 - y1) * 0.15)
+            x1 = max(0, x1 - pad_x)
+            y1 = max(0, y1 - pad_y)
+            x2 = min(w, x2 + pad_x)
+            y2 = min(h, y2 + pad_y)
+            crop = frame[y1:y2, x1:x2]
+            if crop.size == 0:
+                log.debug("Crop save skipped: empty crop region")
+                return
+            os.makedirs("/tmp/echovision", exist_ok=True)
+            path = "/tmp/echovision/person_crop.jpg"
+            cv2.imwrite(path, crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
             with open("/tmp/.ev_crop_path", "w") as f:
                 f.write(path)
-        except Exception as e:
-            log.debug(f"Crop save error: {e}")
+            log.debug(f"Person crop saved ({x2-x1}×{y2-y1}px) → {path}")
         except Exception as e:
             log.debug(f"Crop save error: {e}")
 
@@ -630,7 +651,6 @@ class InferenceEngine:
 
         data = buf.tobytes()
         try:
-            import struct
             self._stream_sock.sendall(struct.pack(">I", len(data)) + data)
         except Exception as e:
             log.warning(f"Stream send error: {e} — reconnecting")

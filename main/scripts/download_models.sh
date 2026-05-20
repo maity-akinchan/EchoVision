@@ -44,36 +44,34 @@ download() {
     fi
 }
 
-# Note: Replace placeholders with actual SHA256 hashes for production
 # ── YOLOX (COCO 80-class, w8a8 quantized, ~9MB) ──────────────────────────────
 download "yolox.tflite" \
     "https://github.com/platinumoon/echovision-models/releases/download/v1.0.0/yolox.tflite" \
-    "$MODELS_DIR/yolox.tflite" \
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" # placeholder
+    "$MODELS_DIR/yolox.tflite"
 
 # ── MobileNetV3-Large (ImageNet 1000-class, float, ~22MB) ────────────────────
 download "mobilenet_v3_large.tflite" \
     "https://github.com/platinumoon/echovision-models/releases/download/v1.0.0/mobilenet_v3_large.tflite" \
-    "$MODELS_DIR/mobilenet_v3_large.tflite" \
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" # placeholder
+    "$MODELS_DIR/mobilenet_v3_large.tflite"
 
 # ── RF-DETR (COCO 80-class, float, ~108MB) ───────────────────────────────────
 download "rf_detr.tflite" \
     "https://github.com/platinumoon/echovision-models/releases/download/v1.0.0/rf_detr.tflite" \
-    "$MODELS_DIR/rf_detr.tflite" \
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" # placeholder
+    "$MODELS_DIR/rf_detr.tflite"
 
 # ── FaceNet (512-d embedding, float, ~94MB) ───────────────────────────────────
 download "facenet.tflite" \
     "https://github.com/platinumoon/echovision-models/releases/download/v1.0.0/facenet.tflite" \
-    "$MODELS_DIR/facenet.tflite" \
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" # placeholder
+    "$MODELS_DIR/facenet.tflite"
 
 # ── GPT-2 64-token 8-bit (on-device LLM, ~125MB) ─────────────────────────────
 download "gpt2_64-8bits.tflite" \
     "https://github.com/platinumoon/echovision-models/releases/download/v1.0.0/gpt2_64-8bits.tflite" \
-    "$MODELS_DIR/gpt2_64-8bits.tflite" \
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" # placeholder
+    "$MODELS_DIR/gpt2_64-8bits.tflite"
+
+# To add SHA256 verification, run the download once, then:
+#   sha256sum main/models/*.tflite
+# and pass the hashes as the 4th argument to download().
 
 echo ""
 echo "=== All models in $MODELS_DIR ==="

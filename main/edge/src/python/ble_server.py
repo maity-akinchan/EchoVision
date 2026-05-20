@@ -8,7 +8,7 @@ Deps (ALL zero compilation):
   bleak==0.20.2  — pure Python BLE client (bless dependency)
   cryptography   — pre-built aarch64 wheel (for HMAC secret verification)
 """
-import argparse, asyncio, json, logging, os, threading, time
+import argparse, asyncio, json, logging, os, subprocess, threading, time
 from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions
 from cryptography.hazmat.primitives import hmac as crypto_hmac, hashes
 
@@ -149,6 +149,7 @@ class BLEServer:
                 self.connected = False
                 # Signal bt_manager.py to remove the BlueZ bond so device can re-pair cleanly
                 try:
+                    os.makedirs(os.path.dirname(BT_FORGET_TRIGGER), exist_ok=True)
                     with open(BT_FORGET_TRIGGER, "w") as f:
                         f.write(mac)
                     log.info(f"Forget trigger written for {mac!r}")
@@ -169,11 +170,23 @@ class BLEServer:
 
                 elif action == "update_settings":
                     patch = cmd.get("data", {})
+                    # CRIT-06: Validate and sanitise 'volume' before any shell use
+                    if "volume" in patch:
+                        try:
+                            vol = int(patch["volume"])           # TypeError / ValueError if non-numeric
+                            vol = max(0, min(100, vol))          # clamp to safe range
+                            patch["volume"] = vol
+                            # Use list-form subprocess — no shell, no injection
+                            subprocess.run(
+                                ["amixer", "-q", "sset", "PCM", f"{vol}%"],
+                                check=False, timeout=2
+                            )
+                        except (TypeError, ValueError) as exc:
+                            log.warning(f"Ignored invalid volume value: {patch.get('volume')!r} ({exc})")
+                            del patch["volume"]
                     self._save(patch)
                     self._cmd_w.write(json.dumps({"action": "update_settings", "data": patch}) + "\n")
                     self._cmd_w.flush()
-                    if "volume" in patch:
-                        os.system(f"amixer -q sset PCM {patch['volume']}% 2>/dev/null")
 
                 elif action in ("recalibrate", "reset_motion_baseline", "set_language"):
                     self._cmd_w.write(json.dumps(cmd) + "\n"); self._cmd_w.flush()
@@ -185,11 +198,31 @@ class BLEServer:
                         self._tts_w.flush()
 
                 elif action == "ota_ready":
-                    # Write OTA signal file; main.lua will exit 42 and bootstrap.sh applies
+                    # Write OTA signal file; bootstrap.sh will apply and restart
                     sig = os.path.join(self.a.config, "ota_signal.json")
                     with open(sig, "w") as f:
                         json.dump({"ts": int(time.time())}, f)
                     log.info("OTA signal written")
+
+                elif action == "start_engines":
+                    # Signal bootstrap.sh to launch inference + p2p + speak
+                    log.info("start_engines received — writing inference_start.signal")
+                    try:
+                        with open("/tmp/echovision/inference_start.signal", "w") as f:
+                            f.write(str(int(time.time())))
+                        self._notify(TX_UUID, json.dumps({"type": "engines_status", "running": "starting"}))
+                    except Exception as exc:
+                        log.warning(f"Could not write inference_start.signal: {exc}")
+
+                elif action == "stop_engines":
+                    # Signal bootstrap.sh to tear down inference + p2p + speak
+                    log.info("stop_engines received — writing inference_stop.signal")
+                    try:
+                        with open("/tmp/echovision/inference_stop.signal", "w") as f:
+                            f.write(str(int(time.time())))
+                        self._notify(TX_UUID, json.dumps({"type": "engines_status", "running": "stopping"}))
+                    except Exception as exc:
+                        log.warning(f"Could not write inference_stop.signal: {exc}")
 
         except UnicodeDecodeError as e:
             log.warning(f"RX unicode decode error: {e}")

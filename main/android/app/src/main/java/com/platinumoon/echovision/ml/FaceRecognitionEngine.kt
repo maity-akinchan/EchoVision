@@ -10,17 +10,15 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.support.common.FileUtil
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.util.Locale
 import kotlin.math.sqrt
 import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
 
 private const val TAG = "FaceRecognitionEngine"
 
@@ -38,7 +36,9 @@ class FaceRecognitionEngine(
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setMinFaceSize(0.15f)
+            // 0.05f = 5% of frame — detects faces at much greater distances than the default 0.15f.
+            // Pi crops are already person-bounded so the face fills a reasonable fraction of the image.
+            .setMinFaceSize(0.05f)
             .build()
     )
 
@@ -48,19 +48,31 @@ class FaceRecognitionEngine(
     var lastUnrecognizedEmbedding: FloatArray? = null
     var lastUnrecognizedDirection: String = "center"
 
+    // HIGH-05: Single supervised scope for all coroutines owned by this engine
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private val isProcessing = java.util.concurrent.atomic.AtomicBoolean(false)
     private var processingJob: kotlinx.coroutines.Job? = null
     private var lastSpokenIdentity = ""
     private var lastSpokenTime = 0L
-    private val SIMILARITY_THRESHOLD = 0.82f
-    private val MIN_FACE_SIZE = 80
+
+    // HIGH-06: similarityThreshold and minFaceSize are mutable so ReinforcementEngine can tune them
+    var similarityThreshold: Float = 0.82f
+    var minFaceSize: Int = 80
+    /** Padding applied to the person bounding-box crop on the Pi side (echoed here for RE). */
+    var cropPaddingFactor: Float = 0.15f
+
+    // Reinforcement engine — wired in by PiConnectionManager
+    var reinforcementEngine: ReinforcementEngine? = null
+
 
     init {
         tts = TextToSpeech(context, this)
-        Thread {
+        // HIGH-05: load model on engine scope, not a raw untracked Thread
+        engineScope.launch(Dispatchers.IO) {
             validateAssetsAndLoadModel()
             loadRegisteredFaces()
-        }.start()
+        }
     }
 
     override fun onInit(status: Int) {
@@ -98,14 +110,17 @@ class FaceRecognitionEngine(
     // ── Model loading & Validation ────────────────────────────────────────────
     private fun validateAssetsAndLoadModel() {
         val assetName = "facenet.tflite"
-        // 1. Asset existence and length check
-        var assetExists = false
-        try {
-            context.assets.open(assetName).use { it.close(); assetExists = true }
+        // HIGH-06: Gracefully degrade when the model asset is absent
+        // (model is large and may be provisioned out-of-band)
+        val assetExists = try {
+            context.assets.open(assetName).use { true }
         } catch (e: Exception) {
-            throw IllegalStateException("Required ML asset $assetName is missing", e)
+            Log.w(TAG, "$assetName not found in assets — face recognition disabled. " +
+                "Add the model via Git LFS or copy it into app/src/main/assets/.")
+            tflite = null
+            return   // ← graceful return, no crash
         }
-        require(assetExists) { "Required ML asset $assetName is missing" }
+        if (!assetExists) return
 
         // 2. Load model
         try {
@@ -113,8 +128,8 @@ class FaceRecognitionEngine(
             tflite = Interpreter(buf)
             Log.d(TAG, "$assetName loaded successfully")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load $assetName: ${e.message}")
-            throw IllegalStateException("Fatal initialization failure: Could not load $assetName", e)
+            Log.e(TAG, "Failed to load $assetName: ${e.message} — face recognition disabled")
+            tflite = null   // ← graceful null, no IllegalStateException
         }
     }
 
@@ -155,6 +170,147 @@ class FaceRecognitionEngine(
     fun getSampleCount(name: String): Int = registeredFaces[name]?.size ?: 0
 
     // ── Image processing ──────────────────────────────────────────────────────
+
+    /**
+     * Called when the image comes from the Pi's person-crop TCP transfer.
+     *
+     * The Pi has ALREADY confirmed a person is present in this image, so we apply
+     * more aggressive strategies than [processImage] to find the face:
+     *
+     *  Pass 1 — standard MLKit on upper 50% crop (same as processImage)
+     *  Pass 2 — 2× upscaled version of the crop fed to MLKit (helps far/small faces)
+     *  Pass 3 — blind embedding: embed the top 45% of the image directly as the face
+     *            region, bypassing MLKit entirely. Since the Pi crop is person-bounded,
+     *            the head is reliably in the upper portion of the image.
+     *
+     * Each MLKit miss on a Pi crop is recorded in the [ReinforcementEngine] as a
+     * `mlkitMiss` so it can observe the miss pattern separately from outright detection
+     * misses.
+     */
+    fun processImageFromPiCrop(bitmap: Bitmap, direction: String = "center") {
+        if (isProcessing.getAndSet(true)) {
+            bitmap.recycle()
+            return
+        }
+
+        val processedBitmap = if (bitmap.width < 32 || bitmap.height < 32) {
+            Bitmap.createScaledBitmap(bitmap, bitmap.width.coerceAtLeast(32), bitmap.height.coerceAtLeast(32), true)
+                .also { if (it !== bitmap) bitmap.recycle() }
+        } else bitmap
+
+        processingJob?.cancel()
+        processingJob = engineScope.launch {
+            var upperPart: Bitmap? = null
+            var upscaled: Bitmap? = null
+            try {
+                val w = processedBitmap.width
+                val h = processedBitmap.height
+
+                // ── Pass 1: MLKit on upper 50% ───────────────────────────────────
+                val upperH = (h * 0.50).toInt().coerceAtLeast(32)
+                var faces: List<com.google.mlkit.vision.face.Face> = emptyList()
+                var usedBitmap = processedBitmap
+
+                if (upperH >= 32) {
+                    upperPart = Bitmap.createBitmap(processedBitmap, 0, 0, w, upperH.coerceAtMost(h))
+                    faces = Tasks.await(faceDetector.process(InputImage.fromBitmap(upperPart, 0)))
+                    if (faces.isNotEmpty()) usedBitmap = upperPart
+                    Log.d(TAG, "[PiCrop P1] MLKit upper: ${faces.size} face(s)")
+                }
+
+                // ── Pass 2: 2× upscale → MLKit (catches far/small faces) ────────────
+                if (faces.isEmpty()) {
+                    upscaled = Bitmap.createScaledBitmap(processedBitmap, w * 2, h * 2, true)
+                    faces = Tasks.await(faceDetector.process(InputImage.fromBitmap(upscaled, 0)))
+                    if (faces.isNotEmpty()) usedBitmap = upscaled
+                    Log.d(TAG, "[PiCrop P2] MLKit 2× upscale: ${faces.size} face(s)")
+                }
+
+                // ── Pass 3: full image MLKit ───────────────────────────────────
+                if (faces.isEmpty()) {
+                    faces = Tasks.await(faceDetector.process(InputImage.fromBitmap(processedBitmap, 0)))
+                    if (faces.isNotEmpty()) usedBitmap = processedBitmap
+                    Log.d(TAG, "[PiCrop P3] MLKit full: ${faces.size} face(s)")
+                }
+
+                if (faces.isNotEmpty()) {
+                    // MLKit succeeded — delegate to shared recognition logic
+                    val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
+                    val box  = face.boundingBox
+                    val currentMin = reinforcementEngine?.minFaceSize ?: minFaceSize
+                    if (box.width() < currentMin || box.height() < currentMin) {
+                        Log.d(TAG, "[PiCrop] Face too small (${box.width()}x${box.height()}) min=$currentMin")
+                        val wr = box.width().toFloat() / usedBitmap.width
+                        reinforcementEngine?.recordMiss(wr); reinforcementEngine?.tickStatus()
+                        return@launch
+                    }
+                    val faceCrop = cropBitmap(usedBitmap, box) ?: usedBitmap
+                    if (!isFaceQualityOk(faceCrop)) {
+                        if (faceCrop !== usedBitmap && faceCrop !== processedBitmap) faceCrop.recycle()
+                        Log.d(TAG, "[PiCrop] Face quality check failed")
+                        return@launch
+                    }
+                    val emb = getEmbedding(faceCrop) ?: run {
+                        Log.w(TAG, "Model not loaded — skipping embedding")
+                        return@launch
+                    }
+                    val faceWidthRatio = box.width().toFloat() / usedBitmap.width
+                    val identity = recognizeFace(emb)
+                    reinforcementEngine?.recordDetection(identity != "Unrecognized", faceWidthRatio)
+                    reinforcementEngine?.tickStatus()
+                    val now = System.currentTimeMillis()
+                    if (identity != lastSpokenIdentity || now - lastSpokenTime > 8000L) {
+                        if (identity == "Unrecognized") {
+                            lastUnrecognizedEmbedding = emb
+                            lastUnrecognizedDirection = direction
+                            speak("Unrecognized person $direction")
+                        } else {
+                            speak("Person $identity $direction")
+                        }
+                        lastSpokenIdentity = identity; lastSpokenTime = now
+                    }
+                    if (faceCrop !== usedBitmap && faceCrop !== processedBitmap) faceCrop.recycle()
+                } else {
+                    // ── Pass 4: Blind embedding on top 45% of Pi crop ───────────────
+                    // Pi confirmed person is here. Embed the top 45% as the assumed head region.
+                    // Skip quality check (we relax it for blind embeddings).
+                    reinforcementEngine?.recordMlKitMiss()
+                    reinforcementEngine?.tickStatus()
+                    Log.i(TAG, "[PiCrop P4] MLKit missed all passes — attempting blind embedding on top 45%")
+                    val blindH = (h * 0.45).toInt().coerceAtLeast(32)
+                    val blindCrop = Bitmap.createBitmap(processedBitmap, 0, 0, w, blindH.coerceAtMost(h))
+                    val emb = getEmbedding(blindCrop)
+                    blindCrop.recycle()
+                    if (emb == null) {
+                        Log.w(TAG, "[PiCrop P4] Model not loaded — blind embedding skipped")
+                        return@launch
+                    }
+                    val identity = recognizeFace(emb)
+                    Log.i(TAG, "[PiCrop P4] Blind embedding result: $identity")
+                    val now = System.currentTimeMillis()
+                    if (identity != lastSpokenIdentity || now - lastSpokenTime > 8000L) {
+                        if (identity == "Unrecognized") {
+                            lastUnrecognizedEmbedding = emb
+                            lastUnrecognizedDirection = direction
+                            // Qualify the announcement so user knows confidence is lower
+                            speak("Possibly unrecognized person $direction")
+                        } else {
+                            speak("Person $identity $direction")
+                        }
+                        lastSpokenIdentity = identity; lastSpokenTime = now
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in processImageFromPiCrop", e)
+            } finally {
+                upperPart?.recycle()
+                upscaled?.recycle()
+                processedBitmap.recycle()
+                isProcessing.set(false)
+            }
+        }
+    }
+
     fun processImage(bitmap: Bitmap, direction: String = "center") {
         if (isProcessing.getAndSet(true)) {
             bitmap.recycle()
@@ -172,7 +328,8 @@ class FaceRecognitionEngine(
         }
 
         processingJob?.cancel()
-        processingJob = CoroutineScope(Dispatchers.Default).launch {
+        // HIGH-05: Launch on the single engine-owned scope
+        processingJob = engineScope.launch {
             var upperPart: Bitmap? = null
             try {
                 // 1. Try to find face in the UPPER part (top 50%)
@@ -198,6 +355,10 @@ class FaceRecognitionEngine(
                 }
                 
                 if (faces.isEmpty()) {
+                    // RE: record miss with estimated face width from bitmap dimensions
+                    val estimatedWidthRatio = processedBitmap.width.toFloat() / 1280f  // Pi frame ~1280px
+                    reinforcementEngine?.recordMiss(estimatedWidthRatio)
+                    reinforcementEngine?.tickStatus()
                     lastSpokenIdentity = ""
                     return@launch
                 }
@@ -205,8 +366,13 @@ class FaceRecognitionEngine(
                 // 3. Pick largest face and check quality
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
                 val box = face.boundingBox
-                if (box.width() < MIN_FACE_SIZE || box.height() < MIN_FACE_SIZE) {
-                    Log.d(TAG, "Face too small (${box.width()}x${box.height()}) — skipping")
+                val currentMinFaceSize = reinforcementEngine?.minFaceSize ?: minFaceSize
+                if (box.width() < currentMinFaceSize || box.height() < currentMinFaceSize) {
+                    Log.d(TAG, "Face too small (${box.width()}x${box.height()}) — skipping (minFaceSize=$currentMinFaceSize)")
+                    // RE: treat as too-far miss
+                    val widthRatio = box.width().toFloat() / processedBitmap.width.toFloat()
+                    reinforcementEngine?.recordMiss(widthRatio)
+                    reinforcementEngine?.tickStatus()
                     return@launch
                 }
 
@@ -219,14 +385,20 @@ class FaceRecognitionEngine(
 
                 val emb = getEmbedding(faceCrop)
                 if (emb == null) {
-                    Log.e(TAG, "Face recognition model is missing. Cannot process face.")
-                    speak("Face recognition model is missing.")
+                    Log.w(TAG, "Face recognition model is not loaded. Copy facenet.tflite to app assets.")
                     return@launch
                 }
 
+                // Calculate face width ratio for RE feedback
+                val faceWidthRatio = box.width().toFloat() / usedBitmap.width.toFloat()
+
                 val identity = recognizeFace(emb)
                 val now = System.currentTimeMillis()
-                
+
+                // RE: record outcome
+                reinforcementEngine?.recordDetection(identity != "Unrecognized", faceWidthRatio)
+                reinforcementEngine?.tickStatus()
+
                 if (identity != lastSpokenIdentity || now - lastSpokenTime > 8000L) {
                     if (identity == "Unrecognized") {
                         lastUnrecognizedEmbedding = emb
@@ -273,9 +445,10 @@ class FaceRecognitionEngine(
 
     private fun speak(text: String) {
         if (onNativeSpeak != null) {
+            // MED-06: Pi handles TTS when connected — do NOT also speak locally
             onNativeSpeak.invoke(text)
-        }
-        if (ttsReady) {
+        } else if (ttsReady) {
+            // Standalone fallback: no Pi connection, speak locally
             try {
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "FaceRec")
             } catch (e: Exception) {
@@ -348,6 +521,7 @@ class FaceRecognitionEngine(
     }
 
     private fun recognizeFace(emb: FloatArray): String {
+        val threshold = reinforcementEngine?.similarityThreshold ?: similarityThreshold
         var best = "Unrecognized"
         var maxSim = -1f
         registeredFaces.forEach { (name, samples) ->
@@ -356,12 +530,21 @@ class FaceRecognitionEngine(
                 .filter { it.size == emb.size }
                 .map { cosineSimilarity(emb, it) }
                 .average().toFloat()
-            if (avgSim > maxSim && avgSim > SIMILARITY_THRESHOLD) {
+            if (avgSim > maxSim && avgSim > threshold) {
                 maxSim = avgSim
                 best = name
             }
         }
         return best
+    }
+
+    /** Apply parameters pushed by [ReinforcementEngine]. */
+    fun applyReinforcedParams(re: ReinforcementEngine) {
+        similarityThreshold = re.similarityThreshold
+        minFaceSize = re.minFaceSize
+        cropPaddingFactor = re.cropPaddingFactor
+        Log.i(TAG, "Applied RE params: sim=%.2f minFace=${minFaceSize}px pad=%.2f".format(
+            similarityThreshold, cropPaddingFactor))
     }
 
     fun resetSceneState() {
@@ -379,6 +562,8 @@ class FaceRecognitionEngine(
     }
 
     fun shutdown() {
+        // HIGH-05: Cancel ALL coroutines owned by this engine
+        engineScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         try { tts?.stop() } catch (e: Exception) {}
         try { tts?.shutdown() } catch (e: Exception) {}
         tflite?.close()

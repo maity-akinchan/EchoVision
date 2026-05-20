@@ -38,7 +38,7 @@ def load_settings() -> dict:
 
 def make_token(secret: bytes) -> bytes:
     ts = str(int(time.time()) // 10).encode()
-    return hmac.new(secret, ts, hashlib.sha256).digest()
+    return hmac.HMAC(secret, ts, hashlib.sha256).digest()
 
 
 # ── Interface discovery via /proc (replaces netifaces) ────────────────────────

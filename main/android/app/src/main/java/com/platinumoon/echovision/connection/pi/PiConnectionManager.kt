@@ -37,6 +37,7 @@ object PiConnectionManager {
     private var peripheral: Peripheral? = null
     private var p2pManager: P2pManager? = null
     var faceEngine: FaceRecognitionEngine? = null
+    private var reinforcementEngine: com.platinumoon.echovision.ml.ReinforcementEngine? = null
 
     private var appContext: Context? = null
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,19 +59,51 @@ object PiConnectionManager {
     val lastHeartbeatMs:  StateFlow<Long>          = _lastHeartbeatMs
     val streamChunks:     StateFlow<List<String>>  = _streamChunks
 
+    /** Live status of the Pi inference stack: "unknown" | "starting" | "true" | "stopping" | "false" */
+    private val _enginesRunning = MutableStateFlow("unknown")
+    val enginesRunning: StateFlow<String> = _enginesRunning
+
     // ── Init ──────────────────────────────────────────────────────────────────
     fun init(context: Context) {
         appContext = context.applicationContext
         if (p2pManager == null) {
             p2pManager = P2pManager(context.applicationContext)
-            faceEngine = FaceRecognitionEngine(context.applicationContext) { text ->
+            val engine = FaceRecognitionEngine(context.applicationContext) { text ->
                 sendTtsCommand(text)
             }
+            faceEngine = engine
+
+            // Wire up ReinforcementEngine
+            val re = com.platinumoon.echovision.ml.ReinforcementEngine()
+            re.onParamsChanged = { updatedRe -> engine.applyReinforcedParams(updatedRe) }
+            re.onPiSettingsChanged = { json -> sendCommand(json) }
+            engine.reinforcementEngine = re
+            reinforcementEngine = re
         }
         createNotificationChannel(context)
         // Initialize local LLM (no-op if model not present)
         com.platinumoon.echovision.ml.LocalLlmProcessor.init(context)
     }
+
+    /** Enable or disable the ReinforcementEngine. When disabled, params are reset to defaults. */
+    fun setReinforcementEngineEnabled(enabled: Boolean) {
+        val re = reinforcementEngine ?: return
+        val engine = faceEngine ?: return
+        if (enabled) {
+            engine.reinforcementEngine = re
+            Log.i(TAG, "ReinforcementEngine enabled")
+        } else {
+            engine.reinforcementEngine = null
+            re.reset()
+            engine.applyReinforcedParams(re)  // resets to defaults
+            Log.i(TAG, "ReinforcementEngine disabled, params reset")
+        }
+    }
+
+    /** Expose the current RE status flow for SettingsScreen. */
+    val reinforcementStatus: kotlinx.coroutines.flow.StateFlow<com.platinumoon.echovision.ml.ReinforcementStatus>
+        get() = reinforcementEngine?.status
+            ?: MutableStateFlow(com.platinumoon.echovision.ml.ReinforcementStatus())
 
     // ── Connect with exponential backoff ──────────────────────────────────────
     fun connect() {
@@ -108,13 +141,19 @@ object PiConnectionManager {
                     // Send language setting
                     val prefs = PreferencesManager.getInstance(appContext!!)
                     val lang  = prefs.language.firstOrNull() ?: "en"
-                    sendCommand("""{"action":"set_language","language":"$lang"}""")
+                    sendCommand(JSONObject().apply {
+                        put("action", "set_language")
+                        put("language", lang)
+                    }.toString())
 
                     // Send local IP address for streaming fallback
                     val ip = getLocalIpAddress()
                     if (ip != null) {
                         Log.i(TAG, "Sending local IP to Pi: $ip")
-                        sendCommand("""{"action":"update_settings","data":{"stream_host":"$ip"}}""")
+                        sendCommand(JSONObject().apply {
+                            put("action", "update_settings")
+                            put("data", JSONObject().put("stream_host", ip))
+                        }.toString())
                     }
 
                     // Launch observers
@@ -224,8 +263,13 @@ object PiConnectionManager {
                         } catch (_: Exception) {}
                     }
                     "stream_chunk" -> {
-                        // BUG 2 FIX: Forward stream chunks to the stream flow for LiveStreamScreen
-                        _streamChunks.value = _streamChunks.value + str
+                        // CRIT-04: Cap to 60 entries to prevent unbounded OOM growth
+                        _streamChunks.value = (_streamChunks.value + str).takeLast(60)
+                    }
+                    "engines_status" -> {
+                        val running = json.optString("running", "unknown")
+                        _enginesRunning.value = running
+                        Log.i(TAG, "Pi engines status: $running")
                     }
                     "scene_moved" -> {
                         val sceneId = json.optInt("scene_id", -1)
@@ -272,14 +316,45 @@ object PiConnectionManager {
         }
     }
 
-    fun sendTtsCommand(text: String) =
-        sendCommand("""{"action":"tts","text":"$text"}""")
+    /** Send a TTS command to the Pi. Safely encodes text using JSONObject. */
+    fun sendTtsCommand(text: String) {
+        val json = JSONObject().apply {
+            put("action", "tts")
+            put("text", text)
+        }
+        sendCommand(json.toString())
+    }
 
-    fun sendCalibrationCommand(target: String) =
-        sendCommand("""{"action":"recalibrate","target":"$target"}""")
+    /** Send a recalibration command. target is an opaque string (safe to encode). */
+    fun sendCalibrationCommand(target: String) {
+        val json = JSONObject().apply {
+            put("action", "recalibrate")
+            put("target", target)
+        }
+        sendCommand(json.toString())
+    }
 
     fun resetMotionBaseline() =
-        sendCommand("""{"action":"reset_motion_baseline"}""")
+        sendCommand(JSONObject().put("action", "reset_motion_baseline").toString())
+
+    /**
+     * Request Pi to launch inference.py + p2p_bridge.py + speak.sh.
+     * bootstrap.sh monitors /tmp/echovision/inference_start.signal and starts the stack.
+     */
+    fun startEngines() {
+        sendCommand(JSONObject().put("action", "start_engines").toString())
+        _enginesRunning.value = "starting"
+        Log.i(TAG, "start_engines command sent")
+    }
+
+    /**
+     * Request Pi to stop inference.py + p2p_bridge.py + speak.sh (BLE stays up).
+     */
+    fun stopEngines() {
+        sendCommand(JSONObject().put("action", "stop_engines").toString())
+        _enginesRunning.value = "stopping"
+        Log.i(TAG, "stop_engines command sent")
+    }
 
     /** Post detections from Android-side inference into the logs flow (same format as Pi). */
     fun postLocalDetections(detectionsJson: String) {
@@ -300,7 +375,10 @@ object PiConnectionManager {
 
     fun setLanguage(locale: Locale) {
         val tag = if (locale.language == "hi") "hi" else "en"
-        sendCommand("""{"action":"set_language","language":"$tag"}""")
+        sendCommand(JSONObject().apply {
+            put("action", "set_language")
+            put("language", tag)
+        }.toString())
         scope.launch {
             appContext?.let { PreferencesManager.getInstance(it).set(
                 com.platinumoon.echovision.data.prefs.PreferenceKeys.LANGUAGE, tag
@@ -310,7 +388,13 @@ object PiConnectionManager {
     }
 
     fun setLiveStreamMode(enabled: Boolean) {
-        sendCommand("""{"action":"update_settings","data":{"inference_running":${!enabled},"live_stream":$enabled}}""")
+        sendCommand(JSONObject().apply {
+            put("action", "update_settings")
+            put("data", JSONObject().apply {
+                put("inference_running", !enabled)
+                put("live_stream", enabled)
+            })
+        }.toString())
         _activeFeature.value = if (enabled) "Hub Inference (Live)" else "Edge Inference"
     }
 
@@ -389,6 +473,7 @@ object PiConnectionManager {
         p2pManager = null
         faceEngine?.shutdown()
         faceEngine = null
+        reinforcementEngine = null
         peripheral = null
         _connectionStatus.value = "Disconnected"
     }

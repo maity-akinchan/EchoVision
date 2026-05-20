@@ -1,13 +1,12 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   EchoVision backup rules.
+   Exclude encrypted shared preferences to prevent key mismatch crashes on restore.
    See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+   Note: This file is ignored for devices older than API 31.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="secret_shared_prefs.xml"/>
+    <exclude domain="sharedpref" path="registered_faces.xml"/>
+    <exclude domain="database" path="echovision.db"/>
 </full-backup-content>

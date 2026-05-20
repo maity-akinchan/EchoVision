@@ -31,6 +31,8 @@ object PreferenceKeys {
     val GEMINI_IMAGE_ENABLED  = booleanPreferencesKey("gemini_image_enabled")
     val LOCAL_LLM_ENABLED     = booleanPreferencesKey("local_llm_enabled")
     val VERBOSE_LOGGING       = booleanPreferencesKey("verbose_logging")
+    /** When true the ReinforcementEngine auto-tunes face recognition parameters. */
+    val REINFORCEMENT_ENGINE_ENABLED = booleanPreferencesKey("reinforcement_engine_enabled")
 }
 
 class PreferencesManager(private val context: Context) {
@@ -80,6 +82,7 @@ class PreferencesManager(private val context: Context) {
     val geminiImageEnabled: Flow<Boolean> = observe(PreferenceKeys.GEMINI_IMAGE_ENABLED, false)
     val localLlmEnabled: Flow<Boolean>    = observe(PreferenceKeys.LOCAL_LLM_ENABLED, true)
     val verboseLogging: Flow<Boolean>     = observe(PreferenceKeys.VERBOSE_LOGGING, false)
+    val reinforcementEngineEnabled: Flow<Boolean> = observe(PreferenceKeys.REINFORCEMENT_ENGINE_ENABLED, false)
 
     // Secure Preferences Observers
     val deviceSecret: Flow<String> = callbackFlow {
@@ -99,6 +102,18 @@ class PreferencesManager(private val context: Context) {
         ds.edit {
             it[PreferenceKeys.PAIRED_DEVICE_ID] = deviceId
         }
+    }
+
+    // ── Gemini API key (encrypted) ───────────────────────────────────────────
+    /** Store the Gemini API key in EncryptedSharedPreferences. */
+    fun saveGeminiApiKey(key: String) {
+        securePrefs.edit().putString("gemini_api_key", key).apply()
+    }
+
+    /** Retrieve the Gemini API key from EncryptedSharedPreferences. */
+    fun getGeminiApiKey(): String? {
+        val v = securePrefs.getString("gemini_api_key", null)
+        return if (v.isNullOrBlank()) null else v
     }
 
     suspend fun forgetDevice() {

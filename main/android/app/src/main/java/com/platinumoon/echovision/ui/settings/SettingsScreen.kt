@@ -66,6 +66,9 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     
     // Extensive Logging
     val verboseLogging    by prefs.verboseLogging.collectAsState(initial = false)
+    // Reinforcement Engine
+    val reinforcementEnabled by prefs.reinforcementEngineEnabled.collectAsState(initial = false)
+    val reStatus          by PiConnectionManager.reinforcementStatus.collectAsState()
 
     // Standalone mode (from Pi connection)
     val standaloneMode    by PiConnectionManager.standaloneMode.collectAsState()
@@ -285,7 +288,88 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
         }
         
         HorizontalDivider()
-        
+
+        // ── Detection Tuning (Reinforcement Engine) ──────────────────────
+        SectionLabel("Detection Tuning")
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Auto-Tune Face Recognition",
+                    modifier = Modifier.semantics { contentDescription = "Toggle adaptive face recognition tuning" }
+                )
+                Text(
+                    "Adjusts thresholds for faces too close or too far",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray
+                )
+            }
+            Switch(
+                checked = reinforcementEnabled,
+                onCheckedChange = { enabled ->
+                    scope.launch { prefs.set(PreferenceKeys.REINFORCEMENT_ENGINE_ENABLED, enabled) }
+                    PiConnectionManager.setReinforcementEngineEnabled(enabled)
+                },
+                modifier = Modifier.semantics {
+                    contentDescription = if (reinforcementEnabled)
+                        "Auto-tune enabled" else "Auto-tune disabled"
+                }
+            )
+        }
+
+        if (reinforcementEnabled) {
+            // Live parameter status card
+            androidx.compose.material3.Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = androidx.compose.material3.CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Tuner Status",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Similarity: ${"%,.2f".format(reStatus.similarityThreshold)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Min face: ${reStatus.minFaceSize}px  |  Crop pad: ${"%,.2f".format(reStatus.cropPaddingFactor)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Pi delay: ${"%,.2f".format(reStatus.piInferenceDelay)}s  |  Pi conf: ${"%,.2f".format(reStatus.piConfidenceThreshold)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Text(
+                        reStatus.lastAdjustmentReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    PiConnectionManager.setReinforcementEngineEnabled(false)
+                    PiConnectionManager.setReinforcementEngineEnabled(true)
+                },
+                modifier = Modifier.fillMaxWidth()
+                    .semantics { contentDescription = "Reset auto-tune parameters to defaults" }
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Reset to Defaults")
+            }
+        }
+
+        HorizontalDivider()
+
         // ── Debugging & Logs ────────────────────────────────────────────────
         SectionLabel("Debugging & Logs")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

@@ -27,6 +27,7 @@ fun StatusScreen() {
     val logs             by PiConnectionManager.logs.collectAsState()
     val llmDescription   by LocalLlmProcessor.description.collectAsState()
     val llmAvailable     by LocalLlmProcessor.isAvailable.collectAsState()
+    val enginesRunning   by PiConnectionManager.enginesRunning.collectAsState()
 
     // Human-readable heartbeat
     val hbAgoMs = if (lastHb > 0) System.currentTimeMillis() - lastHb else -1L
@@ -88,6 +89,63 @@ fun StatusScreen() {
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.semantics { contentDescription = "Warning: Pi is offline, standalone mode active" }
                     )
+                }
+            }
+        }
+
+        // ── Engine Control card ────────────────────────────────────────────
+        if (connectionStatus == "Connected") {
+            val enginesColor = when (enginesRunning) {
+                "true"     -> Color(0xFF4CAF50)
+                "starting" -> Color(0xFFFFC107)
+                "stopping" -> Color(0xFFFFC107)
+                "false"    -> Color(0xFF888888)
+                else       -> Color(0xFF888888)
+            }
+            val enginesLabel = when (enginesRunning) {
+                "true"     -> "Inference stack running"
+                "starting" -> "Starting engines…"
+                "stopping" -> "Stopping engines…"
+                "false"    -> "Inference stack idle"
+                else       -> "Engine status unknown"
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth()
+                    .semantics { contentDescription = "Inference engine control: $enginesLabel" }
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (enginesRunning == "true") Icons.Filled.PlayArrow else Icons.Filled.Stop,
+                            contentDescription = null,
+                            tint = enginesColor
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(enginesLabel, color = enginesColor, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { PiConnectionManager.startEngines() },
+                            enabled = enginesRunning == "false" || enginesRunning == "unknown",
+                            modifier = Modifier.weight(1f)
+                                .semantics { contentDescription = "Start Pi inference stack" }
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Start Engines", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { PiConnectionManager.stopEngines() },
+                            enabled = enginesRunning == "true",
+                            modifier = Modifier.weight(1f)
+                                .semantics { contentDescription = "Stop Pi inference stack" },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) {
+                            Icon(Icons.Filled.Stop, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Stop Engines", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }

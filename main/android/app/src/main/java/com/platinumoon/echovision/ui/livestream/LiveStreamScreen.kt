@@ -1,6 +1,8 @@
 package com.platinumoon.echovision.ui.livestream
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.util.Log
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -256,7 +258,13 @@ private fun AndroidCameraInference(
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     imageAnalysis.setAnalyzer(executor) { imageProxy ->
-                        val bitmap = imageProxy.toBitmap()
+                        val rawBitmap = imageProxy.toBitmap()
+                        // Rotate 90° CCW to match physical camera mounting
+                        val matrix = Matrix().apply { postRotate(-90f) }
+                        val bitmap = Bitmap.createBitmap(
+                            rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true
+                        )
+                        rawBitmap.recycle()
                         val dets = inferenceEngine.detectObjects(bitmap)
                         bitmap.recycle()
                         imageProxy.close()
