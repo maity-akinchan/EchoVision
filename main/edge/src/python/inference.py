@@ -51,6 +51,7 @@ class InferenceEngine:
         self.settings = self._load()
         self.smtime = 0.0
         self.interpreter = None
+        self._model_error = ""
         self.input_details = []
         self.output_details = []
         self.labels = []
@@ -192,26 +193,51 @@ class InferenceEngine:
     def _load_model(self):
         name = self.settings.get("inference_model", "yolox")
         self.model_name = name
-        # All models live in the flat main/models/ directory.
         base = os.path.dirname(os.path.abspath(__file__))
-        models_dir = os.path.join(base, "../../../models")
-        mp = os.path.join(models_dir, f"{name}.tflite")
-        lp = os.path.join(models_dir, f"{name}_labels.txt")
+
+        # Current deployments use /home/pi/echovision/models. Older images used
+        # edge/models/<model>/, so keep those as fallback locations.
+        flat_models_dir = os.path.abspath(os.path.join(base, "../../../models"))
+        legacy_models_dir = os.path.abspath(os.path.join(base, "../../models"))
+        model_candidates = [
+            os.path.join(flat_models_dir, f"{name}.tflite"),
+            os.path.join(legacy_models_dir, name, f"{name}.tflite"),
+            os.path.join(legacy_models_dir, f"{name}-tflite-float", f"{name}.tflite"),
+        ]
+        label_candidates = [
+            os.path.join(flat_models_dir, f"{name}_labels.txt"),
+            os.path.join(legacy_models_dir, name, "labels.txt"),
+            os.path.join(legacy_models_dir, f"{name}-tflite-float", "labels.txt"),
+        ]
+
+        mp = next((p for p in model_candidates if os.path.exists(p)), model_candidates[0])
+        lp = next((p for p in label_candidates if os.path.exists(p)), label_candidates[0])
         try:
             with open(lp) as f:
                 self.labels = [l.strip() for l in f if l.strip()]
-        except Exception:
+                log.info(f"Labels loaded: {lp} ({len(self.labels)} labels)")
+        except Exception as e:
+            log.warning(f"Labels load failed for {name}: {e}; using numeric labels")
             self.labels = [str(i) for i in range(1001)]
         try:
+            if not os.path.exists(mp):
+                raise FileNotFoundError(
+                    f"{mp} not found. Tried: {', '.join(model_candidates)}"
+                )
+            size = os.path.getsize(mp)
+            if size <= 0:
+                raise ValueError(f"{mp} is empty")
             if self.interpreter:
                 del self.interpreter; gc.collect()
             self.interpreter = Interpreter(model_path=mp)
             self.interpreter.allocate_tensors()
             self.input_details  = self.interpreter.get_input_details()
             self.output_details = self.interpreter.get_output_details()
-            log.info(f"Model loaded: {name} ({mp})")
+            self._model_error = ""
+            log.info(f"Model loaded: {name} ({mp}, {size} bytes)")
         except Exception as e:
-            log.error(f"Model load failed: {e}")
+            self._model_error = f"{type(e).__name__}: {e}"
+            log.error(f"Model load failed for {name}: {self._model_error}")
             self.interpreter = None
 
     # ── Commands from BLE ──────────────────────────────────────────────────────
@@ -696,7 +722,8 @@ class InferenceEngine:
             if not self.interpreter:
                 now = time.time()
                 if now - getattr(self, '_last_interp_err', 0) > 10.0:
-                    log.error("Inference paused: interpreter not loaded (will suppress for 10s)")
+                    detail = f" — {self._model_error}" if self._model_error else ""
+                    log.error(f"Inference paused: interpreter not loaded{detail} (will suppress for 10s)")
                     self._last_interp_err = now
             time.sleep(0.5); return
 
