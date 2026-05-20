@@ -684,7 +684,10 @@ class InferenceEngine:
             if not is_running:
                 log.debug("Inference paused via settings")
             if not self.interpreter:
-                log.error("Inference paused: interpreter not loaded")
+                now = time.time()
+                if now - getattr(self, '_last_interp_err', 0) > 10.0:
+                    log.error("Inference paused: interpreter not loaded (will suppress for 10s)")
+                    self._last_interp_err = now
             time.sleep(0.5); return
 
         now = time.time()

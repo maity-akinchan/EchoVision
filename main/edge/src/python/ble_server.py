@@ -134,11 +134,15 @@ class BLEServer:
                                   "data": self._load()})
                 self._notify(TX_UUID, ack)
                 log.info("Android connected")
+                self._tts_w.write("Phone connected\n")
+                self._tts_w.flush()
 
             elif val == "DISCONNECT":
                 self.connected = False
                 self._cmd_w.write(json.dumps({"action": "set_connected", "connected": False}) + "\n")
                 self._cmd_w.flush()
+                self._tts_w.write("Phone disconnected\n")
+                self._tts_w.flush()
 
             elif val == "FORGET_DEVICE":
                 mac = self._ble_mac or ""

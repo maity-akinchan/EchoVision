@@ -167,6 +167,10 @@ def send_image(iface: str) -> bool:
 
 if __name__ == "__main__":
     while True:
+        if not os.path.exists(CROP_PATH_FILE):
+            time.sleep(1)
+            continue
+
         iface = wait_for_p2p()
         if iface:
             send_image(iface)

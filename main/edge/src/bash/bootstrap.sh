@@ -152,10 +152,6 @@ start_inference_stack() {
     fi
     log "▶ Starting inference stack (requested via Android)..."
 
-    bash "$BASH_DIR/speak.sh" /tmp/echovision/tts.pipe &
-    SPEAK_PID=$!
-    log "  Started speak.sh (PID: $SPEAK_PID)"
-
     libcamerify $VENV_PY "$PY_DIR/inference.py" \
         --detections /tmp/echovision/detections.pipe \
         --commands   /tmp/echovision/commands.pipe \
@@ -178,17 +174,24 @@ start_inference_stack() {
 # ── Helper: stop inference stack ──────────────────────────────────────────────
 stop_inference_stack() {
     log "■ Stopping inference stack..."
-    [ "$SPEAK_PID" -ne 0 ] && { kill "$SPEAK_PID" 2>/dev/null || true; }
     [ "$INF_PID"   -ne 0 ] && { kill "$INF_PID"   2>/dev/null || true; }
     [ "$P2P_PID"   -ne 0 ] && { kill "$P2P_PID"   2>/dev/null || true; }
-    SPEAK_PID=0; INF_PID=0; P2P_PID=0
+    INF_PID=0; P2P_PID=0
     printf '{"type":"engines_status","running":false}\n' \
         > /tmp/echovision/ble_notify.trigger 2>/dev/null || true
     log "■ Inference stack stopped. BLE stack remains active."
 }
 
-# ── Phase 1: Start BLE stack only ─────────────────────────────────────────────
-log "Phase 1: Starting BLE stack..."
+# ── Phase 1: Start Core Services (BLE, Pairing, TTS) ─────────────────────────
+log "Phase 1: Starting Core Services..."
+
+bash "$BASH_DIR/speak.sh" /tmp/echovision/tts.pipe &
+SPEAK_PID=$!
+log "  Started speak.sh (PID: $SPEAK_PID)"
+
+if [ ! -f "$CONFIG_DIR/device_secret.hex" ]; then
+    echo "No device paired. Please run QR pairing." > /tmp/echovision/tts.pipe
+fi
 
 $VENV_PY "$PY_DIR/bt_manager.py" &
 BT_PID=$!
@@ -222,7 +225,7 @@ log "Send 'start_engines' from Android (Settings) or SSH: touch /tmp/echovision/
         if [ -f "$CONFIG_DIR/ota_signal.json" ]; then
             log "OTA signal detected!"
             rm -f "$CONFIG_DIR/ota_signal.json"
-            kill "$BT_PID" "$BLE_PID" 2>/dev/null || true
+            kill "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
             stop_inference_stack
             exit 42
         fi
@@ -237,7 +240,7 @@ cleanup() {
     log "Received shutdown signal — terminating all components"
     kill "$MONITOR_PID" 2>/dev/null || true
     stop_inference_stack
-    kill "$BT_PID" "$BLE_PID" 2>/dev/null || true
+    kill "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
     exit 0
 }
 trap cleanup SIGINT SIGTERM
@@ -252,7 +255,7 @@ set -e
 
 if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ "$EXIT_CODE" -eq 42 ]; then
     log "OTA requested — applying update"
-    kill "$MONITOR_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
+    kill "$MONITOR_PID" "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
     stop_inference_stack
     apply_ota || { log "OTA apply failed — continuing"; exit 1; }
     touch "$CONFIG_DIR/ota_verifying"
@@ -261,7 +264,7 @@ if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ "$EXIT_CODE" -eq 42 ]; then
     exec "$0" "$@"
 else
     log "A core BLE process exited unexpectedly (code $EXIT_CODE). Triggering restart..."
-    kill "$MONITOR_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
+    kill "$MONITOR_PID" "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
     stop_inference_stack
     exit 1
 fi

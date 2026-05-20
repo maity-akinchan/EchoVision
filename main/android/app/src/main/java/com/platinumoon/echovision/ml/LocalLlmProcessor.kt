@@ -116,7 +116,7 @@ object LocalLlmProcessor {
             val inputIds = tok.encode(prompt).takeLast(CTX_LEN - MAX_NEW_TOKENS).toMutableList()
             val generated = mutableListOf<Int>()
 
-            repeat(MAX_NEW_TOKENS) {
+            for (step in 0 until MAX_NEW_TOKENS) {
                 val ctx = inputIds.takeLast(CTX_LEN).toIntArray()
                 val padded = IntArray(CTX_LEN) { if (it < ctx.size) ctx[it] else 0 }
 
@@ -132,7 +132,7 @@ object LocalLlmProcessor {
                 val nextToken = logits.indices.maxByOrNull { logits[it] } ?: break
 
                 // Stop at EOS (50256) or newline token
-                if (nextToken == 50256) return@repeat
+                if (nextToken == 50256) break
                 generated.add(nextToken)
                 inputIds.add(nextToken)
             }
@@ -215,7 +215,8 @@ object LocalLlmProcessor {
                 val newWord = mutableListOf<String>()
                 var i = 0
                 while (i < word.size) {
-                    val j = word.indexOf(first, i)
+                    val subIdx = word.subList(i, word.size).indexOf(first)
+                    val j = if (subIdx == -1) -1 else i + subIdx
                     if (j == -1) { newWord.addAll(word.subList(i, word.size)); break }
                     newWord.addAll(word.subList(i, j))
                     if (j < word.size - 1 && word[j + 1] == second) {

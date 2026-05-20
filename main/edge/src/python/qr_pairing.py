@@ -49,6 +49,13 @@ def save_paired_phone(phone_id: str):
 
 # ── QR scan ────────────────────────────────────────────────────────────────────
 
+def speak_sync(text: str):
+    import subprocess
+    try:
+        subprocess.run(["sudo", "espeak-ng", "-v", "en", text], stderr=subprocess.DEVNULL)
+    except Exception as e:
+        log.warning(f"speak error: {e}")
+
 def scan_qr(timeout: float = SCAN_TIMEOUT_SECS) -> dict | None:
     try:
         from picamera2 import Picamera2
@@ -60,6 +67,7 @@ def scan_qr(timeout: float = SCAN_TIMEOUT_SECS) -> dict | None:
         return None
 
     log.info(f"Opening camera — show Android QR (timeout: {timeout}s)")
+    speak_sync("Ready for pairing. Please show the QR code to the camera.")
     cam = Picamera2()
     cam.configure(cam.create_still_configuration(main={"size": (1280, 720)}))
     cam.start(); time.sleep(1.5)
@@ -99,11 +107,13 @@ def run_pairing(reset: bool = False, manual_key: str = None) -> bool:
 
     if payload is None:
         log.warning("No QR scanned — pairing aborted")
+        speak_sync("Pairing failed. No QR code detected.")
         return False
 
     save_secret(payload["s"])
     save_paired_phone(payload.get("id", "android"))
     log.info("Paired successfully")
+    speak_sync("Pairing successful.")
     return True
 
 

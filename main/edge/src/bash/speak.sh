@@ -31,11 +31,11 @@ speak() {
     [ "$lang" = "hi" ] && voice="hi"
 
     # Set ALSA volume before speaking
-    amixer -q sset PCM "${vol}%" 2>/dev/null || true
+    sudo amixer -q sset PCM "${vol}%" 2>/dev/null || true
 
     # Speak (kill previous espeak if still running)
-    pkill -x espeak-ng 2>/dev/null || true
-    espeak-ng -v "$voice" "$text" 2>/dev/null || true
+    sudo pkill -x espeak-ng 2>/dev/null || true
+    sudo espeak-ng -v "$voice" "$text" 2>/dev/null || true
 }
 
 log "TTS daemon started — reading from $TTS_PIPE"
