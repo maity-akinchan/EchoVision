@@ -1,0 +1,3 @@
+## 2025-05-22 - Post-processing Quantized Domain Filtering
+**Learning:** Dequantizing all TFLite model outputs (e.g., 8400+ anchors for YOLOX) before filtering by confidence is a major bottleneck in Python edge inference. NumPy's `astype(np.float32)` and subsequent arithmetic across the entire tensor is significantly slower than filtering raw `uint8` values using a pre-calculated quantized threshold.
+**Action:** Always calculate the quantized equivalent of floating-point thresholds (e.g., `int(np.ceil(target_threshold / scale + zero_point))`) and apply boolean masking to raw tensors before dequantizing only the surviving detections.
