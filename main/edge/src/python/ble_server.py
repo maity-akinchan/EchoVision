@@ -28,6 +28,7 @@ DEFAULT = dict(
     inference_model="yolox", inference_delay=0.05, volume=50,
     inference_running=True, silence_timer_duration=5.0,
     language="en", deep_sleep_threshold=30.0,
+    auto_ocr_enabled=True, ocr_scan_interval=5,
 )
 
 def parse_args():
@@ -195,6 +196,12 @@ class BLEServer:
                 elif action in ("recalibrate", "reset_motion_baseline", "set_language"):
                     self._cmd_w.write(json.dumps(cmd) + "\n"); self._cmd_w.flush()
 
+                elif action == "capture_ocr_frame":
+                    # Manual OCR request from Android → forward to inference engine
+                    log.info("Manual OCR capture requested")
+                    self._cmd_w.write(json.dumps({"action": "capture_ocr_frame"}) + "\n")
+                    self._cmd_w.flush()
+
                 elif action == "tts":
                     text = cmd.get("text", "")
                     if text:
@@ -270,6 +277,11 @@ class BLEServer:
                                 elif msg_type == "ocr_ready":
                                     # Trigger '2' for OCR frame ready → Android opens TCP server
                                     self._notify(TRIGGER_UUID, "2")
+                                    asyncio.run_coroutine_threadsafe(
+                                        self._reset_trigger(), self._loop)
+                                elif msg_type == "auto_ocr_ready":
+                                    # Trigger '3' for auto-OCR (edge detected text heuristic)
+                                    self._notify(TRIGGER_UUID, "3")
                                     asyncio.run_coroutine_threadsafe(
                                         self._reset_trigger(), self._loop)
                                 else:

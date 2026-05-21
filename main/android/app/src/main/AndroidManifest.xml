@@ -40,6 +40,11 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.EchoVision">
 
+        <!-- ML Kit: auto-download text recognition models at install time -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr,ocr_devanagari" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

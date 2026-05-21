@@ -186,19 +186,86 @@ fun StatusScreen() {
             }
         }
 
-        // Parse latest OCR result if any
+        // Parse latest OCR result — prefer live OcrProcessor state, fallback to log
+        val liveOcrResult by com.platinumoon.echovision.ml.OcrProcessor.latestResult.collectAsState()
+        val ocrProcessing by com.platinumoon.echovision.ml.OcrProcessor.isProcessing.collectAsState()
+
         val latestOcrResult = remember(logs) {
             logs.reversed().firstOrNull { it.contains("\"type\":") && it.contains("ocr_result") }
-                ?.let { runCatching { org.json.JSONObject(it).optString("text", "") }.getOrNull() }
+                ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
         }
 
-        if (!latestOcrResult.isNullOrBlank()) {
-            Text("Last OCR Scan", fontWeight = FontWeight.SemiBold)
-            Card(
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "OCR result: $latestOcrResult" },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-            ) {
-                Text(latestOcrResult, modifier = Modifier.padding(10.dp), fontSize = 14.sp)
+        val ocrText = liveOcrResult?.fullText ?: latestOcrResult?.optString("text", "")
+        val ocrTextType = liveOcrResult?.textType?.displayName ?: latestOcrResult?.optString("text_type", "")
+        val ocrConfidence = liveOcrResult?.confidence ?: latestOcrResult?.optDouble("confidence", 0.0)?.toFloat()
+        val ocrScript = liveOcrResult?.detectedScript ?: latestOcrResult?.optString("script", "")
+        val ocrBlockCount = liveOcrResult?.textBlocks?.size ?: latestOcrResult?.optInt("block_count", 0)
+
+        if (!ocrText.isNullOrBlank() || ocrProcessing) {
+            Text("Text Recognition", fontWeight = FontWeight.SemiBold)
+
+            if (ocrProcessing) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Processing text…", fontSize = 14.sp)
+                    }
+                }
+            }
+
+            if (!ocrText.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                        .semantics { contentDescription = "OCR result: $ocrText" },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        // Header with type badge
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                when (ocrTextType) {
+                                    "Sign" -> Icons.Filled.Signpost
+                                    "Document" -> Icons.Filled.Description
+                                    "Label" -> Icons.Filled.Label
+                                    "Screen" -> Icons.Filled.PhoneAndroid
+                                    else -> Icons.Filled.TextFields
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                ocrTextType ?: "Text",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            if (ocrConfidence != null && ocrConfidence > 0) {
+                                Text(
+                                    "${(ocrConfidence * 100).toInt()}%",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF888888)
+                                )
+                            }
+                            if (!ocrScript.isNullOrBlank() && ocrScript != "und") {
+                                Spacer(Modifier.width(6.dp))
+                                Text("• $ocrScript", fontSize = 11.sp, color = Color(0xFF888888))
+                            }
+                            if (ocrBlockCount != null && ocrBlockCount > 1) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("• ${ocrBlockCount} blocks", fontSize = 11.sp, color = Color(0xFF888888))
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(ocrText, fontSize = 14.sp)
+                    }
+                }
             }
         }
 

@@ -98,6 +98,9 @@ dependencies {
     // ── ML / Face / OCR ────────────────────────────────────────────────────
     implementation(libs.mlkit.face.detection)
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.mlkit.text.recognition.devanagari)
+    implementation(libs.mlkit.document.scanner)
+    // implementation(libs.mlkit.pose.detection) // Future: Pose Detection
     implementation(libs.tflite)
     implementation(libs.tflite.support)
     implementation("org.tensorflow:tensorflow-lite-task-vision:0.4.3")

@@ -33,6 +33,17 @@ object PreferenceKeys {
     val VERBOSE_LOGGING       = booleanPreferencesKey("verbose_logging")
     /** When true the ReinforcementEngine auto-tunes face recognition parameters. */
     val REINFORCEMENT_ENGINE_ENABLED = booleanPreferencesKey("reinforcement_engine_enabled")
+    // ── OCR / Document Scanner ────────────────────────────────────────────
+    /** Enable automatic OCR from Pi camera frames (edge triggers when text is detected). */
+    val AUTO_OCR_ENABLED = booleanPreferencesKey("auto_ocr_enabled")
+    /** How often to check for text on Pi frames (every N-th frame, default 5). */
+    val OCR_SCAN_INTERVAL = intPreferencesKey("ocr_scan_interval")
+    /** OCR script selection: "latin", "devanagari", "auto". */
+    val OCR_SCRIPT = stringPreferencesKey("ocr_script")
+    /** TTS announcement verbosity: "minimal", "normal", "verbose". */
+    val ANNOUNCEMENT_VERBOSITY = stringPreferencesKey("announcement_verbosity")
+    /** Auto-OCR scanned document pages. */
+    val DOC_SCANNER_AUTO_OCR = booleanPreferencesKey("doc_scanner_auto_ocr")
 }
 
 class PreferencesManager(private val context: Context) {
@@ -83,6 +94,13 @@ class PreferencesManager(private val context: Context) {
     val localLlmEnabled: Flow<Boolean>    = observe(PreferenceKeys.LOCAL_LLM_ENABLED, true)
     val verboseLogging: Flow<Boolean>     = observe(PreferenceKeys.VERBOSE_LOGGING, false)
     val reinforcementEngineEnabled: Flow<Boolean> = observe(PreferenceKeys.REINFORCEMENT_ENGINE_ENABLED, false)
+
+    // ── OCR / Document Scanner ────────────────────────────────────────────
+    val autoOcrEnabled: Flow<Boolean> = observe(PreferenceKeys.AUTO_OCR_ENABLED, true)
+    val ocrScanInterval: Flow<Int> = observe(PreferenceKeys.OCR_SCAN_INTERVAL, 5)
+    val ocrScript: Flow<String> = observe(PreferenceKeys.OCR_SCRIPT, "latin")
+    val announcementVerbosity: Flow<String> = observe(PreferenceKeys.ANNOUNCEMENT_VERBOSITY, "normal")
+    val docScannerAutoOcr: Flow<Boolean> = observe(PreferenceKeys.DOC_SCANNER_AUTO_OCR, true)
 
     // Secure Preferences Observers
     val deviceSecret: Flow<String> = callbackFlow {

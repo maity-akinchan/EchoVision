@@ -23,6 +23,9 @@ tfliteSupport          = "0.4.3"
 kable                  = "0.33.0"
 coroutines             = "1.9.0"
 mlkitText              = "16.0.1"
+mlkitTextDevanagari    = "16.0.1"
+mlkitDocScanner        = "16.0.0"
+mlkitPoseDetection     = "18.0.0-beta5"
 
 [libraries]
 # Core
@@ -66,6 +69,9 @@ camera-view      = { module = "androidx.camera:camera-view",              versio
 mlkit-barcode-scanning = { module = "com.google.mlkit:barcode-scanning", version.ref = "mlkitBarcode" }
 mlkit-face-detection   = { module = "com.google.mlkit:face-detection",   version.ref = "mlkitFace" }
 mlkit-text-recognition = { module = "com.google.mlkit:text-recognition",  version.ref = "mlkitText" }
+mlkit-text-recognition-devanagari = { module = "com.google.mlkit:text-recognition-devanagari", version.ref = "mlkitTextDevanagari" }
+mlkit-document-scanner = { module = "com.google.android.gms:play-services-mlkit-document-scanner", version.ref = "mlkitDocScanner" }
+mlkit-pose-detection   = { module = "com.google.mlkit:pose-detection", version.ref = "mlkitPoseDetection" }
 
 # TFLite
 tflite         = { module = "org.tensorflow:tensorflow-lite",         version.ref = "tflite" }

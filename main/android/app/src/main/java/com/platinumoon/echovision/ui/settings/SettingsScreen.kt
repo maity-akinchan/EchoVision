@@ -261,6 +261,94 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
 
         HorizontalDivider()
 
+        // ── OCR & Document Scanner ────────────────────────────────────────
+        SectionLabel("OCR & Document Scanner")
+
+        val autoOcrEnabled by prefs.autoOcrEnabled.collectAsState(initial = true)
+        val ocrScript by prefs.ocrScript.collectAsState(initial = "latin")
+        val ocrScanInterval by prefs.ocrScanInterval.collectAsState(initial = 5)
+        val docAutoOcr by prefs.docScannerAutoOcr.collectAsState(initial = true)
+        var scriptExpanded by remember { mutableStateOf(false) }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Auto OCR", modifier = Modifier.semantics { contentDescription = "Toggle automatic text detection from Pi camera" })
+                Text("Auto-detect and read text in the environment", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
+            Switch(
+                checked = autoOcrEnabled,
+                onCheckedChange = {
+                    scope.launch { prefs.set(PreferenceKeys.AUTO_OCR_ENABLED, it) }
+                    PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"auto_ocr_enabled":$it}}""")
+                },
+                modifier = Modifier.semantics { contentDescription = if (autoOcrEnabled) "Auto OCR enabled" else "Auto OCR disabled" }
+            )
+        }
+
+        if (autoOcrEnabled) {
+            SettingSlider("OCR Scan Frequency", "Every ${ocrScanInterval}th frame", ocrScanInterval.toFloat(), 3f..15f,
+                onFinished = {
+                    val v = it.toInt()
+                    scope.launch { prefs.set(PreferenceKeys.OCR_SCAN_INTERVAL, v) }
+                    PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"ocr_scan_interval":$v}}""")
+                }
+            )
+        }
+
+        // Script selection dropdown
+        ExposedDropdownMenuBox(
+            expanded = scriptExpanded,
+            onExpandedChange = { scriptExpanded = it },
+            modifier = Modifier.semantics { contentDescription = "OCR script selector" }
+        ) {
+            val scriptNames = mapOf("latin" to "Latin (English)", "devanagari" to "Devanagari (Hindi)", "auto" to "Auto-detect")
+            OutlinedTextField(
+                value = scriptNames[ocrScript] ?: "Latin (English)",
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("OCR Script") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(scriptExpanded) },
+                modifier = Modifier.fillMaxWidth().menuAnchor()
+            )
+            ExposedDropdownMenu(expanded = scriptExpanded, onDismissRequest = { scriptExpanded = false }) {
+                scriptNames.forEach { (key, name) ->
+                    DropdownMenuItem(
+                        text = { Text(name) },
+                        onClick = {
+                            scriptExpanded = false
+                            scope.launch { prefs.set(PreferenceKeys.OCR_SCRIPT, key) }
+                            // Update OcrProcessor live
+                            com.platinumoon.echovision.ml.OcrProcessor.setScript(
+                                when (key) {
+                                    "devanagari" -> com.platinumoon.echovision.ml.OcrProcessor.Script.DEVANAGARI
+                                    "auto" -> com.platinumoon.echovision.ml.OcrProcessor.Script.AUTO
+                                    else -> com.platinumoon.echovision.ml.OcrProcessor.Script.LATIN
+                                }
+                            )
+                        },
+                        modifier = Modifier.semantics { contentDescription = "Select $name" }
+                    )
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Auto-OCR Scanned Documents", modifier = Modifier.semantics { contentDescription = "Toggle automatic OCR on scanned document pages" })
+                Text("Extract text when scanning documents", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
+            Switch(
+                checked = docAutoOcr,
+                onCheckedChange = {
+                    scope.launch { prefs.set(PreferenceKeys.DOC_SCANNER_AUTO_OCR, it) }
+                    com.platinumoon.echovision.ml.DocumentScannerManager.autoOcrEnabled = it
+                },
+                modifier = Modifier.semantics { contentDescription = if (docAutoOcr) "Doc scanner OCR enabled" else "Doc scanner OCR disabled" }
+            )
+        }
+
+        HorizontalDivider()
+
         // ── Sync ───────────────────────────────────────────────────────────
         SectionLabel("Data Sync")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

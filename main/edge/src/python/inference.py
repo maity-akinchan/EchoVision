@@ -106,6 +106,11 @@ class InferenceEngine:
         self.scene_id = 0
         self.last_scene_change = 0.0
 
+        # Auto-OCR state
+        self._auto_ocr_frame_counter = 0
+        self._last_auto_ocr_ts = 0.0
+        self._auto_ocr_cooldown = 10.0  # seconds between auto-OCR triggers
+
     def _camera_worker(self):
         """Dedicated camera acquisition thread with exponential backoff on failure."""
         log.info("Camera worker thread started")
@@ -289,6 +294,27 @@ class InferenceEngine:
                 log.warning(f"ocr_ready notify failed: {e}")
         except Exception as e:
             log.error(f"OCR capture error: {e}")
+
+    def _auto_ocr_capture(self, frame):
+        """Auto-OCR: save frame and signal Android with trigger '3' for automatic text detection.
+        Unlike manual OCR (trigger '2'), this is silently fired every N-th frame when auto-OCR is enabled.
+        """
+        try:
+            ocr_dir = "/tmp/echovision"
+            os.makedirs(ocr_dir, exist_ok=True)
+            path = os.path.join(ocr_dir, "ocr_frame.jpg")
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            with open("/tmp/.ev_crop_path", "w") as f:
+                f.write(path)
+            # Signal BLE server with auto-OCR type
+            try:
+                self._det_w.write(json.dumps({"type": "auto_ocr_ready"}) + "\n")
+                self._det_w.flush()
+            except Exception as e:
+                log.debug(f"auto_ocr_ready notify failed: {e}")
+            log.debug(f"Auto-OCR frame captured")
+        except Exception as e:
+            log.debug(f"Auto-OCR capture error: {e}")
 
     # ── Motion ─────────────────────────────────────────────────────────────────
     def _ssim(self, img1, img2):
@@ -767,6 +793,17 @@ class InferenceEngine:
             self._run_rfdetr(frame, delay)
         else:
             self._run_yolox(frame, delay)
+
+        # ── Auto-OCR: capture frame every N-th inference cycle ─────────────
+        if self.settings.get("auto_ocr_enabled", True):
+            self._auto_ocr_frame_counter += 1
+            interval = max(3, self.settings.get("ocr_scan_interval", 5))
+            now_ocr = time.time()
+            if (self._auto_ocr_frame_counter >= interval
+                    and (now_ocr - self._last_auto_ocr_ts) > self._auto_ocr_cooldown):
+                self._auto_ocr_frame_counter = 0
+                self._last_auto_ocr_ts = now_ocr
+                self._auto_ocr_capture(frame)
 
     def _run_yolox(self, frame, delay):
         inp = np.expand_dims(cv2.cvtColor(cv2.resize(frame, (640, 640)), cv2.COLOR_BGR2RGB), 0)

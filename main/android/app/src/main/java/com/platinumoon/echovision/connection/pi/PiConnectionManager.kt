@@ -89,6 +89,16 @@ object PiConnectionManager {
         createNotificationChannel(context)
         // Initialize local LLM (no-op if model not present)
         com.platinumoon.echovision.ml.LocalLlmProcessor.init(context)
+
+        // Initialize ML Kit Pipeline (OCR, Document Scanner, future processors)
+        OcrProcessor.init(context)
+        OcrProcessor.onTextDetected = { text -> sendTtsCommand(text) }
+        com.platinumoon.echovision.ml.MLKitPipeline.registerProcessor(OcrProcessor)
+        com.platinumoon.echovision.ml.MLKitPipeline.enableProcessor("ocr")
+
+        // Load saved documents
+        com.platinumoon.echovision.ml.DocumentScannerManager.loadDocuments(context)
+        com.platinumoon.echovision.ml.DocumentScannerManager.onScanComplete = { text -> sendTtsCommand(text) }
     }
 
     /** Enable or disable the ReinforcementEngine. When disabled, params are reset to defaults. */
@@ -203,19 +213,35 @@ object PiConnectionManager {
                         faceEngine?.processImage(bitmap)
                     }
                 }
-                '2'.code.toByte() -> {
-                    // Trigger '2' = OCR frame ready → open TCP server for OCR image
-                    Log.i(TAG, "OCR frame trigger received")
+                '2'.code.toByte(), '3'.code.toByte() -> {
+                    // Trigger '2' = manual OCR request, '3' = auto-OCR (edge detected text)
+                    val isAuto = data[0] == '3'.code.toByte()
+                    Log.i(TAG, "${if (isAuto) "Auto-" else ""}OCR frame trigger received")
                     p2pManager?.startOcrReceiver { bitmap ->
-                        OcrProcessor.processImage(bitmap) { text ->
-                            if (text.isNotBlank()) {
-                                Log.i(TAG, "OCR result: $text")
-                                _logs.value = (_logs.value + """{"type":"ocr_result","text":"${text.replace("\"","'").take(200)}"}""").takeLast(100)
-                                faceEngine?.speakOcr(text.take(300))
-                            } else {
-                                _logs.value = (_logs.value + """{"type":"ocr_result","text":"No text detected"}""").takeLast(100)
+                        scope.launch {
+                            try {
+                                val result = OcrProcessor.recognizeText(bitmap, if (isAuto) "auto_ocr" else "pi_p2p")
+                                if (result != null && result.fullText.isNotBlank()) {
+                                    Log.i(TAG, "OCR [${result.textType.displayName}]: ${result.fullText.take(100)}")
+                                    val logEntry = org.json.JSONObject().apply {
+                                        put("type", "ocr_result")
+                                        put("text", result.fullText.take(200))
+                                        put("text_type", result.textType.name)
+                                        put("confidence", result.confidence)
+                                        put("script", result.detectedScript)
+                                        put("block_count", result.textBlocks.size)
+                                        put("auto", isAuto)
+                                    }.toString()
+                                    _logs.value = (_logs.value + logEntry).takeLast(100)
+                                    // TTS is handled by OcrProcessor.onTextDetected callback
+                                } else {
+                                    _logs.value = (_logs.value + """{"type":"ocr_result","text":"No text detected","auto":$isAuto}""").takeLast(100)
+                                }
+                            } catch (e: Exception) {
+                                Log.e(TAG, "OCR processing error: ${e.message}", e)
+                            } finally {
+                                bitmap.recycle()
                             }
-                            bitmap.recycle()
                         }
                     }
                 }
