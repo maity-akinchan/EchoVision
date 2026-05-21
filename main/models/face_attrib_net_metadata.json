@@ -1,0 +1,40 @@
+{
+    "model_id": "face_attrib_net",
+    "model_name": "Facial-Attribute-Detection",
+    "runtime": "tflite",
+    "precision": "float",
+    "tool_versions": {
+        "qairt": "2.45.0.260326154327",
+        "litert": "1.4.3"
+    },
+    "model_files": {
+        "face_attrib_net.tflite": {
+            "inputs": {
+                "image": {
+                    "shape": [
+                        1,
+                        128,
+                        128,
+                        3
+                    ],
+                    "dtype": "float32",
+                    "io_type": "image",
+                    "image_metadata": {},
+                    "value_range": [
+                        0.0,
+                        1.0
+                    ]
+                }
+            },
+            "outputs": {
+                "probability": {
+                    "shape": [
+                        1,
+                        5
+                    ],
+                    "dtype": "float32"
+                }
+            }
+        }
+    }
+}

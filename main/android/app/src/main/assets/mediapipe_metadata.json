@@ -1,0 +1,124 @@
+{
+    "model_id": "mediapipe_hand_gesture",
+    "model_name": "MediaPipe-Hand-Gesture-Recognition",
+    "runtime": "tflite",
+    "precision": "float",
+    "tool_versions": {
+        "qairt": "2.45.0.260326154327",
+        "litert": "1.4.3"
+    },
+    "model_files": {
+        "palm_detector.tflite": {
+            "inputs": {
+                "image": {
+                    "shape": [
+                        1,
+                        256,
+                        256,
+                        3
+                    ],
+                    "dtype": "float32",
+                    "io_type": "image",
+                    "image_metadata": {},
+                    "value_range": [
+                        0.0,
+                        1.0
+                    ]
+                }
+            },
+            "outputs": {
+                "box_coords": {
+                    "shape": [
+                        1,
+                        2944,
+                        18
+                    ],
+                    "dtype": "float32"
+                },
+                "box_scores": {
+                    "shape": [
+                        1,
+                        2944
+                    ],
+                    "dtype": "float32"
+                }
+            }
+        },
+        "hand_landmark_detector.tflite": {
+            "inputs": {
+                "image": {
+                    "shape": [
+                        1,
+                        224,
+                        224,
+                        3
+                    ],
+                    "dtype": "float32",
+                    "io_type": "image",
+                    "image_metadata": {},
+                    "value_range": [
+                        0.0,
+                        1.0
+                    ]
+                }
+            },
+            "outputs": {
+                "landmarks": {
+                    "shape": [
+                        1,
+                        63
+                    ],
+                    "dtype": "float32"
+                },
+                "scores": {
+                    "shape": [
+                        1,
+                        1
+                    ],
+                    "dtype": "float32"
+                },
+                "lr": {
+                    "shape": [
+                        1,
+                        1
+                    ],
+                    "dtype": "float32"
+                },
+                "world_landmarks": {
+                    "shape": [
+                        1,
+                        63
+                    ],
+                    "dtype": "float32"
+                }
+            }
+        },
+        "canned_gesture_classifier.tflite": {
+            "inputs": {
+                "hand": {
+                    "shape": [
+                        1,
+                        64
+                    ],
+                    "dtype": "float32"
+                },
+                "mirrored_hand": {
+                    "shape": [
+                        1,
+                        64
+                    ],
+                    "dtype": "float32"
+                }
+            },
+            "outputs": {
+                "Identity": {
+                    "shape": [
+                        1,
+                        8
+                    ],
+                    "dtype": "float32"
+                }
+            }
+        }
+    }
+}

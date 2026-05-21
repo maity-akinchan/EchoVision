@@ -61,6 +61,7 @@ fun LiveStreamScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { PreferencesManager.getInstance(context) }
     val edgeEnabled by prefs.edgeInferenceEnabled.collectAsState(initial = true)
+    val inferenceModel by prefs.inferenceModel.collectAsState(initial = "yolox")
     val logs by PiConnectionManager.logs.collectAsState()
     val edgeDetections = remember(logs) { parseLatestEdgeDetections(logs) }
 
@@ -71,7 +72,7 @@ fun LiveStreamScreen() {
     var serverJob by remember { mutableStateOf<Job?>(null) }
     var detections by remember { mutableStateOf<List<AndroidInferenceEngine.Detection>>(emptyList()) }
 
-    val inferenceEngine = remember { AndroidInferenceEngine(context) }
+    val inferenceEngine = remember(inferenceModel) { AndroidInferenceEngine(context, inferenceModel) }
     val scope = rememberCoroutineScope()
     val currentIsLiveStreaming by rememberUpdatedState(isLiveStreaming)
     val currentEdgeEnabled by rememberUpdatedState(edgeEnabled)

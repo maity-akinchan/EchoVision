@@ -1,0 +1,44 @@
+{
+    "model_id": "densenet121",
+    "model_name": "DenseNet-121",
+    "runtime": "tflite",
+    "precision": "float",
+    "tool_versions": {
+        "qairt": "2.45.0.260326154327",
+        "litert": "1.4.3"
+    },
+    "model_files": {
+        "densenet121.tflite": {
+            "inputs": {
+                "image_tensor": {
+                    "shape": [
+                        1,
+                        224,
+                        224,
+                        3
+                    ],
+                    "dtype": "float32",
+                    "io_type": "image",
+                    "image_metadata": {},
+                    "value_range": [
+                        0.0,
+                        1.0
+                    ]
+                }
+            },
+            "outputs": {
+                "class_logits": {
+                    "shape": [
+                        1,
+                        1000
+                    ],
+                    "dtype": "float32",
+                    "labels_file": "imagenet_labels.txt"
+                }
+            }
+        }
+    },
+    "supplementary_files": {
+        "labels.txt": "Mapping of model prediction indices -> string labels."
+    }
+}
