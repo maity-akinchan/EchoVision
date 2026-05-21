@@ -3,6 +3,12 @@ EchoVision — ble_server.py
 BLE GATT server. Reads detections from pipe, sends to Android.
 Receives commands from Android, forwards to inference.py via pipe.
 
+Connection model (headphone-style):
+  Any device running the EchoVision app can connect as long as no other
+  device is actively connected at the application layer.  BlueZ handles
+  the low-level BLE link; we handle application-level session state via
+  the CONNECT/DISCONNECT protocol over the RX characteristic.
+
 Deps (ALL zero compilation):
   bless==0.2.2   — pure Python BLE GATT server
   bleak==0.20.2  — pure Python BLE client (bless dependency)

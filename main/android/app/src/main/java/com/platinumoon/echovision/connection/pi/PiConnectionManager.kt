@@ -109,6 +109,9 @@ object PiConnectionManager {
         // Load saved documents
         com.platinumoon.echovision.ml.DocumentScannerManager.loadDocuments(context)
         com.platinumoon.echovision.ml.DocumentScannerManager.onScanComplete = { text -> sendTtsCommand(text) }
+
+        // Auto-start BLE scanning immediately on init (headphone-style connection)
+        connect()
     }
 
     /** Enable or disable the ReinforcementEngine. When disabled, params are reset to defaults. */
@@ -309,13 +312,15 @@ object PiConnectionManager {
                     "connect_ack" -> {
                         _edgeVersion.value = json.optString("edge_version", "–")
                         Log.i(TAG, "Edge version: ${_edgeVersion.value}")
-                        
+
                         val piSecret = json.optString("device_secret", "")
                         if (piSecret.isNotBlank()) {
                             appContext?.let { ctx ->
                                 scope.launch {
                                     val prefs = PreferencesManager.getInstance(ctx)
                                     val currentSecret = prefs.deviceSecret.first()
+                                    // Always sync secret from Pi; also ensures pairedDeviceId is set
+                                    // so the first-launch PairingScreen auto-dismisses.
                                     if (currentSecret != piSecret) {
                                         Log.i(TAG, "Syncing device secret from Pi")
                                         val deviceId = android.provider.Settings.Secure.getString(
@@ -323,12 +328,22 @@ object PiConnectionManager {
                                             android.provider.Settings.Secure.ANDROID_ID
                                         ) ?: "android"
                                         prefs.saveSecret(piSecret, deviceId)
+                                    } else {
+                                        // Secret matches — ensure pairedDeviceId is still set
+                                        val currentPairedId = prefs.pairedDeviceId.first()
+                                        if (currentPairedId.isEmpty()) {
+                                            val deviceId = android.provider.Settings.Secure.getString(
+                                                ctx.contentResolver,
+                                                android.provider.Settings.Secure.ANDROID_ID
+                                            ) ?: "android"
+                                            prefs.saveSecret(piSecret, deviceId)
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // BUG 3 FIX: Parse Pi settings from connect_ack and sync to local prefs
+                        // Parse Pi settings from connect_ack and sync to local prefs
                         val settingsData = json.optJSONObject("data")
                         if (settingsData != null) {
                             val piSettings = mutableMapOf<String, Any?>()

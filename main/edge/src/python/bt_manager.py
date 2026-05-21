@@ -84,6 +84,8 @@ class BTManager:
         self._connect_times: dict[str, float] = {}
         # {mac: float} — time of most recent "Paired: yes" event
         self._recently_paired: dict[str, float] = {}
+        # Most recent connected MAC — used as fallback for auth failure removal
+        self._last_connected_mac: str | None = None
 
     # ── Agent lifecycle ────────────────────────────────────────────────────────
 
@@ -145,41 +147,31 @@ class BTManager:
             mac, state = m.group(1), m.group(2)
             if state == "yes":
                 self._connect_times[mac] = time.time()
+                self._last_connected_mac = mac
                 log.info(f"[BT] Device connected: {mac}")
             else:
                 connected_at = self._connect_times.pop(mac, None)
                 elapsed = time.time() - connected_at if connected_at else 999
                 log.info(f"[BT] Device disconnected: {mac} (was connected {elapsed:.1f}s)")
 
-                # If the device recently paired (within 20 seconds), DO NOT remove it!
-                paired_at = self._recently_paired.get(mac, 0)
-                just_paired = (time.time() - paired_at) < 20.0
+                # Normal disconnection — always stay discoverable so any other
+                # device running the app can immediately connect. Never delete
+                # the bond here; only auth failures should trigger bond removal.
+                btctl("discoverable yes", "pairable yes")
+                log.info("[BT] Discoverable/pairable re-enabled for next device.")
 
-                if elapsed < 1.5 and not just_paired:
-                    # Rapid connect→disconnect = stale bond (Android forgot device)
-                    log.warning(
-                        f"[BT] Stale bond detected for {mac} "
-                        f"(connected only {elapsed:.1f}s). Auto-removing..."
-                    )
-                    # Short delay so BlueZ finishes the disconnect internally
-                    time.sleep(1.0)
-                    remove_device(mac)
-                    # Re-enable pairing so device can pair fresh without user action
-                    btctl("discoverable yes", "pairable yes")
-                    log.info(f"[BT] {mac} removed. Pi is ready for fresh pairing!")
-                else:
-                    # Normal disconnection. Ensure adapter remains discoverable & pairable for other devices.
-                    log.info("[BT] Normal disconnect. Ensuring discoverable/pairable is enabled.")
-                    btctl("discoverable yes", "pairable yes")
-
-        # Detect authentication failures
+        # Detect authentication failures — only case where we remove a bond
         if "AuthenticationFailed" in line or "Authentication Failed" in line or "Failed to authenticate" in line:
             log.warning(f"[BT] Authentication failure: {line.strip()}")
             m_auth = re.search(r"Device\s+([0-9A-F:]{17})", line, re.IGNORECASE)
-            if m_auth:
-                mac = m_auth.group(1)
-                log.warning(f"[BT] Auth failed for MAC: {mac}. Scheduling removal of stale bond.")
-                threading.Thread(target=lambda: [time.sleep(1.0), remove_device(mac), btctl("discoverable yes", "pairable yes")], daemon=True).start()
+            mac_to_remove = m_auth.group(1) if m_auth else self._last_connected_mac
+            if mac_to_remove:
+                log.warning(f"[BT] Auth failed for MAC: {mac_to_remove}. Scheduling removal of stale bond.")
+                mac_cap = mac_to_remove  # capture for lambda
+                threading.Thread(
+                    target=lambda: [time.sleep(1.0), remove_device(mac_cap), btctl("discoverable yes", "pairable yes")],
+                    daemon=True
+                ).start()
 
         # Detect new successful pairing
         m_pair = re.search(r"Device\s+([0-9A-F:]{17})\s+Paired:\s+yes", line, re.IGNORECASE)
@@ -191,16 +183,45 @@ class BTManager:
             log.info(f"[BT] Pairing successful: {line.strip()}")
 
     def _monitor_loop(self):
-        """Read `bluetoothctl monitor` output in a background thread."""
+        """Stream BlueZ D-Bus events via `bluetoothctl` in a background thread.
+
+        We use `stdbuf -oL` to force line-buffered stdout so events arrive
+        immediately instead of being held in the stdio buffer.
+        We pass a batch of harmless commands then keep the interactive session
+        open — this gives us the same real-time event stream as watching the
+        terminal while `bluetoothctl` is running interactively.
+        """
         try:
             proc = subprocess.Popen(
-                ["bluetoothctl", "monitor"],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+                ["stdbuf", "-oL", "bluetoothctl"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
             )
+            # Keep stdin open (send nothing more) so the session stays alive
+            # and BlueZ events keep streaming to stdout.
             for line in proc.stdout:
                 if not self._running:
                     break
                 self._handle_event(line)
+        except FileNotFoundError:
+            # stdbuf not available — fall back to plain bluetoothctl
+            log.warning("stdbuf not found, falling back to plain bluetoothctl (events may be delayed)")
+            try:
+                proc = subprocess.Popen(
+                    ["bluetoothctl"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                for line in proc.stdout:
+                    if not self._running:
+                        break
+                    self._handle_event(line)
+            except Exception as e:
+                log.error(f"Monitor loop (fallback) error: {e}")
         except Exception as e:
             log.error(f"Monitor loop error: {e}")
 

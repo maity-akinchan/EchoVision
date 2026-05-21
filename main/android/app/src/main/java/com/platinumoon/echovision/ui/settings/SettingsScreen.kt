@@ -561,7 +561,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             onDismissRequest = { showForgetDlg = false },
             icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Forget Device?") },
-            text = { Text("This will clear the pairing secret. You will need to scan the QR code on the Pi again to reconnect. The Pi LED will flash purple indicating pairing mode.") },
+            text = { Text("This will disconnect and unpair this device. The glasses will become available for any other device running the app to connect.") },
             confirmButton = {
                 TextButton(
                     onClick = {

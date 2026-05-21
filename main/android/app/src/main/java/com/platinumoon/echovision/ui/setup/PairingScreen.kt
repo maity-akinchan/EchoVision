@@ -1,268 +1,205 @@
 package com.platinumoon.echovision.ui.setup
 
-import android.graphics.Bitmap
-import android.graphics.Color
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.MultiFormatWriter
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
-import com.platinumoon.echovision.data.prefs.PreferencesManager
-import com.platinumoon.echovision.ui.theme.Purple40
-import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.security.SecureRandom
-
-private val AccentPurple = com.platinumoon.echovision.ui.theme.EchoPrimary
-private val BgDark       = com.platinumoon.echovision.ui.theme.EchoBgDark
-private val TextSub      = com.platinumoon.echovision.ui.theme.EchoTextSecondary
+import com.platinumoon.echovision.ui.theme.*
 
 /**
- * PairingScreen — shown on first launch and when the user taps "Forget & Re-Pair".
+ * PairingScreen — shown on first launch.
  *
- * Flow:
- *   1. Android generates a random 32-byte HMAC secret.
- *   2. A QR code is rendered on screen containing:
- *        {"s": "<hex_secret>", "id": "<device_android_id>", "v": "1.0.0"}
- *   3. The user holds the phone up to the Pi camera.
- *   4. The Pi scans it (qr_pairing.py), saves the secret, and blinks green.
- *   5. User taps "I've scanned it" — secret is saved locally and BLE connect begins.
+ * Headphone-style pairing: no QR code, no manual steps.
+ * The app scans for EchoVision glasses and connects automatically
+ * via BLE. The Pi sends the device secret in the connect_ack
+ * notification, which is saved to secure prefs automatically.
  *
- * onPaired() is called once the user confirms the Pi has scanned the QR.
+ * onPaired() is called once the BLE connection reaches "Connected".
  */
 @Composable
 fun PairingScreen(onPaired: () -> Unit) {
-    val context = LocalContext.current
-    val scope   = rememberCoroutineScope()
-    val prefs   = remember { PreferencesManager.getInstance(context) }
     val connStatus by PiConnectionManager.connectionStatus.collectAsState()
 
-    // Generate a fresh secret each time this screen is shown
-    val secret  = remember { generateSecret() }
-    val deviceId = remember { android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "android" }
-    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(secret, deviceId) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            qrBitmap = buildQrBitmap(secret, deviceId)
+    // Auto-start scanning as soon as this screen appears
+    LaunchedEffect(Unit) {
+        PiConnectionManager.connect()
+    }
+
+    // Navigate away once connected
+    LaunchedEffect(connStatus) {
+        if (connStatus == "Connected") {
+            onPaired()
         }
     }
 
-    var confirmed  by remember { mutableStateOf(false) }
-    var saving     by remember { mutableStateOf(false) }
+    val isScanning = connStatus.contains("Scanning") || connStatus.contains("Connecting") || connStatus.contains("Reconnecting")
 
-    // Pulsing animation for the QR border
-    val pulse = rememberInfiniteTransition(label = "qr_pulse")
-    val pulseAlpha by pulse.animateFloat(
-        initialValue = 0.4f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "alpha"
+    // Pulsing ring animation
+    val infiniteTransition = rememberInfiniteTransition(label = "bt_pulse")
+    val ring1Scale by infiniteTransition.animateFloat(
+        initialValue = 1f, targetValue = 2.0f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
+        label = "ring1"
+    )
+    val ring1Alpha by infiniteTransition.animateFloat(
+        initialValue = 0.5f, targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
+        label = "ring1a"
+    )
+    val ring2Scale by infiniteTransition.animateFloat(
+        initialValue = 1f, targetValue = 2.0f,
+        animationSpec = infiniteRepeatable(tween(1600, 800, easing = LinearEasing), RepeatMode.Restart),
+        label = "ring2"
+    )
+    val ring2Alpha by infiniteTransition.animateFloat(
+        initialValue = 0.5f, targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(1600, 800, easing = LinearEasing), RepeatMode.Restart),
+        label = "ring2a"
     )
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDark)
-            .padding(horizontal = 28.dp, vertical = 48.dp)
+            .background(
+                Brush.verticalGradient(
+                    listOf(EchoBgDark, EchoBgDarkElevated)
+                )
+            )
             .semantics { contentDescription = "Pairing screen" },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            "Pair EchoVision",
-            fontSize = 26.sp,
-            color = androidx.compose.ui.graphics.Color.Magenta,
-            modifier = Modifier.semantics { contentDescription = "Pair EchoVision heading" }
-        )
-
-        Text(
-            "Hold your phone so the Pi camera can see this QR code.\n\nThe Pi's LED will blink green when paired successfully.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSub,
-            textAlign = TextAlign.Center
-        )
-
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = when {
-                    connStatus.contains("Connected") -> com.platinumoon.echovision.ui.theme.EchoSuccess.copy(alpha = 0.15f)
-                    connStatus.contains("Scanning") || connStatus.contains("Connecting") -> AccentPurple.copy(alpha = 0.15f)
-                    else -> MaterialTheme.colorScheme.surfaceVariant
-                }
-            ),
-            shape = RoundedCornerShape(12.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(32.dp),
+            modifier = Modifier.padding(horizontal = 40.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(
-                            when {
-                                connStatus.contains("Connected") -> com.platinumoon.echovision.ui.theme.EchoSuccess
-                                connStatus.contains("Scanning") || connStatus.contains("Connecting") -> AccentPurple
-                                else -> androidx.compose.ui.graphics.Color.Gray
-                            }
-                        )
-                )
-                Text(
-                    text = "Status: $connStatus",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        connStatus.contains("Connected") -> com.platinumoon.echovision.ui.theme.EchoSuccess
-                        connStatus.contains("Scanning") || connStatus.contains("Connecting") -> AccentPurple
-                        else -> TextSub
-                    }
-                )
-            }
-        }
 
-        // QR code display
-            if (qrBitmap != null) {
+            // Pulsing Bluetooth icon
+            Box(contentAlignment = Alignment.Center) {
+                if (isScanning) {
+                    Box(
+                        modifier = Modifier
+                            .size(100.dp)
+                            .scale(ring1Scale)
+                            .background(EchoPrimary.copy(alpha = ring1Alpha), CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(100.dp)
+                            .scale(ring2Scale)
+                            .background(EchoPrimary.copy(alpha = ring2Alpha), CircleShape)
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .size(260.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(androidx.compose.ui.graphics.Color.White)
-                        .semantics { contentDescription = "QR code for pairing" },
+                        .size(100.dp)
+                        .background(EchoPrimary.copy(alpha = 0.15f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                Image(
-                    bitmap = qrBitmap!!.asImageBitmap(),
-                    contentDescription = "Pairing QR code",
-                    modifier = Modifier.fillMaxSize().padding(8.dp)
-                )
-            }
-        } else {
-            Box(
-                modifier = Modifier.size(260.dp).background(androidx.compose.ui.graphics.Color.DarkGray, RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = androidx.compose.ui.graphics.Color.Red)
-            }
-        }
-
-        Text(
-            "Alternatively, SSH into your Pi and run:\n  python qr_pairing.py --reset",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSub.copy(alpha = 0.7f),
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.weight(1f))
-
-        if (!confirmed) {
-            Button(
-                onClick = {
-                    saving = true
-                    scope.launch {
-                        prefs.saveSecret(secret, deviceId)
-                        confirmed = true
-                        saving = false
-                        PiConnectionManager.connect()
-                        onPaired()
-                    }
-                },
-                enabled = !saving,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .semantics { contentDescription = "Confirm Pi has scanned QR code" },
-                colors = ButtonDefaults.buttonColors(containerColor = Purple40)
-            ) {
-                if (saving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = androidx.compose.ui.graphics.Color.White,
-                        strokeWidth = 2.dp
+                    Icon(
+                        Icons.Filled.Bluetooth,
+                        contentDescription = null,
+                        tint = EchoPrimary,
+                        modifier = Modifier.size(52.dp)
                     )
-                } else {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Pi scanned it — Connect!")
                 }
             }
 
-            TextButton(
-                onClick = {
-                    // Regenerating: just navigate back to rebuild (secret is re-generated in remember)
-                    // In practice the user can tap back; here we trigger a parent recompose signal
-                },
-                modifier = Modifier.semantics { contentDescription = "Generate a new QR code" }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null, tint = TextSub)
-                Spacer(Modifier.width(4.dp))
-                Text("Generate new QR", color = TextSub)
+                Text(
+                    "Looking for EchoVision Glasses",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = EchoTextPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { contentDescription = "Searching for glasses" }
+                )
+                Text(
+                    "Make sure the glasses are powered on and nearby.\nThey will connect automatically — just like headphones.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = EchoTextSecondary,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 22.sp
+                )
             }
-        } else {
-            Text(
-                "✓ Saved — connecting to Pi…",
-                color = com.platinumoon.echovision.ui.theme.EchoSuccess,
-                style = MaterialTheme.typography.bodyLarge
-            )
-        }
-    }
-}
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+            // Status chip
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = when {
+                        connStatus.contains("Connected") -> EchoSuccess.copy(alpha = 0.15f)
+                        connStatus.contains("Error")     -> MaterialTheme.colorScheme.errorContainer
+                        else                             -> EchoPrimary.copy(alpha = 0.1f)
+                    }
+                ),
+                shape = RoundedCornerShape(50.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isScanning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = EchoPrimary
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(
+                                    when {
+                                        connStatus.contains("Connected") -> EchoSuccess
+                                        connStatus.contains("Error")     -> MaterialTheme.colorScheme.error
+                                        else                             -> EchoTextSecondary
+                                    },
+                                    CircleShape
+                                )
+                        )
+                    }
+                    Text(
+                        text = connStatus,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = when {
+                            connStatus.contains("Connected") -> EchoSuccess
+                            connStatus.contains("Error")     -> MaterialTheme.colorScheme.error
+                            else                             -> EchoPrimary
+                        }
+                    )
+                }
+            }
 
-fun generateSecret(): String {
-    val bytes = ByteArray(32)
-    SecureRandom().nextBytes(bytes)
-    return bytes.joinToString("") { "%02x".format(it) }
-}
-
-fun buildQrBitmap(secret: String, deviceId: String): Bitmap? {
-    return try {
-        val payload = JSONObject().apply {
-            put("s",  secret)
-            put("id", deviceId)
-            put("v",  "1.0.0")
-        }.toString()
-
-        val hints = mapOf(EncodeHintType.MARGIN to 1)
-        val matrix = MultiFormatWriter().encode(
-            payload, BarcodeFormat.QR_CODE, 512, 512, hints
-        )
-        val width = matrix.width
-        val height = matrix.height
-        val pixels = IntArray(width * height)
-        for (y in 0 until height) {
-            val offset = y * width
-            for (x in 0 until width) {
-                pixels[offset + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+            // Retry button — only shown on error / not found states
+            if (!isScanning && !connStatus.contains("Connected")) {
+                OutlinedButton(
+                    onClick = { PiConnectionManager.connect() },
+                    modifier = Modifier.semantics { contentDescription = "Retry connection" }
+                ) {
+                    Text("Retry")
+                }
             }
         }
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bmp.setPixels(pixels, 0, width, 0, 0, width, height)
-        bmp
-    } catch (e: Exception) {
-        null
     }
 }

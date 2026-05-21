@@ -52,24 +52,16 @@ fun MainApp() {
 
     val navController = rememberNavController()
 
-    // Determine start destination based on whether a device is already paired
-    // null means still loading; empty string means not paired
-    val startDest = when {
-        pairedDeviceId == null -> null           // still loading — show nothing yet
-        pairedDeviceId!!.isEmpty() -> "Pairing"  // not paired: show QR screen
-        else -> "Status"                          // paired: go straight to main app
-    }
+    // Show a loading frame while DataStore hydrates
+    if (pairedDeviceId == null) return
 
-    if (startDest == null) {
-        // Brief loading state while DataStore resolves
-        return
-    }
-
-    if (startDest == "Pairing") {
-        // Full-screen pairing flow — no bottom nav
+    // First-time launch: show the searching screen instead of Status.
+    // Once the Pi sends connect_ack, PiConnectionManager.observeTx saves the
+    // secret (pairedDeviceId becomes non-empty) so we never land here again.
+    if (pairedDeviceId!!.isEmpty()) {
         PairingScreen(onPaired = {
             navController.navigate("Status") {
-                popUpTo("Pairing") { inclusive = true }
+                popUpTo(0) { inclusive = true }
             }
         })
         return
