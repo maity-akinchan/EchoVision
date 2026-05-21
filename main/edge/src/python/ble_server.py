@@ -47,6 +47,24 @@ class BLEServer:
         self.connected = False
         self.server = None
         self._ble_mac = None  # MAC of currently connected Android device
+        
+        # Rate limiting state
+        self._last_cmd_ts = 0
+        self._cmd_count = 0
+        
+        # Ensure pipes exist (mkfifo) if running standalone
+        for p in (a.commands, a.tts):
+            dirname = os.path.dirname(p)
+            if dirname and not os.path.exists(dirname):
+                os.makedirs(dirname, exist_ok=True)
+            if not os.path.exists(p):
+                try: os.mkfifo(p)
+                except FileExistsError: pass
+
+        # Pipe write ends (open with O_RDWR to avoid blocking if no reader is ready yet)
+        # Then wrap in a standard file object for writing.
+        self._cmd_w = os.fdopen(os.open(a.commands, os.O_RDWR), "w")
+        self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
 
     def _get_or_create_secret(self) -> str:
         os.makedirs(os.path.dirname(self.sec_file), exist_ok=True)
@@ -69,24 +87,7 @@ class BLEServer:
         except Exception as e:
             log.error(f"Failed to save generated secret: {e}")
         return sec
-        
-        # Rate limiting state
-        self._last_cmd_ts = 0
-        self._cmd_count = 0
-        
-        # Ensure pipes exist (mkfifo) if running standalone
-        for p in (a.commands, a.tts):
-            dirname = os.path.dirname(p)
-            if dirname and not os.path.exists(dirname):
-                os.makedirs(dirname, exist_ok=True)
-            if not os.path.exists(p):
-                try: os.mkfifo(p)
-                except FileExistsError: pass
 
-        # Pipe write ends (open with O_RDWR to avoid blocking if no reader is ready yet)
-        # Then wrap in a standard file object for writing.
-        self._cmd_w = os.fdopen(os.open(a.commands, os.O_RDWR), "w")
-        self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
 
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
