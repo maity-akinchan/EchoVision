@@ -2,6 +2,7 @@ package com.platinumoon.echovision.ml
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
@@ -62,6 +63,9 @@ object DocumentScannerManager {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val _isEdgeScanning = MutableStateFlow(false)
+    val isEdgeScanning: StateFlow<Boolean> = _isEdgeScanning.asStateFlow()
+
     private val _lastScanResult = MutableStateFlow<ScanResult?>(null)
     val lastScanResult: StateFlow<ScanResult?> = _lastScanResult.asStateFlow()
 
@@ -118,7 +122,7 @@ object DocumentScannerManager {
                 launcher.launch(IntentSenderRequest.Builder(intentSender).build())
             }
             .addOnFailureListener { e: Exception ->
-                Log.e(TAG, "Failed to start scanner: ${e.message}", e)
+                Log.e(TAG, "Failed to start phone scanner: ${e.message}", e)
                 _isScanning.value = false
                 onScanComplete?.invoke("Document scanner failed to start: ${e.message}")
             }
@@ -337,6 +341,120 @@ object DocumentScannerManager {
                 }
             }
         }
+    }
+
+    // ── Edge Camera Scanning ──────────────────────────────────────────────────
+
+    /**
+     * Mark that an edge camera scan has been requested.
+     * Called when the user taps the "Scan via Edge Camera" button.
+     * The actual frame will arrive via [processEdgeCameraFrame] when the Pi
+     * sends the captured image over TCP.
+     */
+    fun markEdgeScanRequested() {
+        _isEdgeScanning.value = true
+        Log.i(TAG, "Edge camera scan requested — waiting for frame from Pi")
+    }
+
+    /**
+     * Process a Bitmap received from the Pi (edge camera) as a scanned document.
+     *
+     * Saves the image, runs auto-OCR, and adds it to the document history,
+     * exactly like the GmsDocumentScanner flow but sourced from the edge camera.
+     *
+     * @param context  Application context for file I/O
+     * @param bitmap   The image captured by the Pi edge camera
+     */
+    fun processEdgeCameraFrame(context: Context, bitmap: Bitmap) {
+        _isEdgeScanning.value = false
+        scope.launch {
+            try {
+                val timestamp = System.currentTimeMillis()
+                val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestamp))
+                val docDir = File(context.filesDir, "scanned_documents/$dateStr").apply { mkdirs() }
+
+                // Save the edge camera frame as page 1
+                val destFile = File(docDir, "page_1.jpg")
+                destFile.outputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                }
+                val pageFiles = listOf(destFile)
+                Log.d(TAG, "Saved edge camera frame to ${destFile.absolutePath}")
+
+                // Auto-OCR the captured frame
+                var ocrText = ""
+                if (autoOcrEnabled) {
+                    try {
+                        val result = OcrProcessor.recognizeText(bitmap, "document_scanner")
+                        ocrText = result?.fullText ?: ""
+                    } catch (e: Exception) {
+                        Log.e(TAG, "OCR failed for edge camera frame: ${e.message}")
+                    }
+                }
+
+                // Build document record (no PDF for edge camera scans)
+                val doc = ScannedDocument(
+                    id = dateStr,
+                    title = "Edge Scan $dateStr",
+                    timestamp = timestamp,
+                    pageCount = 1,
+                    pageFiles = pageFiles.map { it.absolutePath },
+                    pdfFile = null,
+                    ocrText = ocrText.ifBlank { null },
+                    thumbnailPath = destFile.absolutePath
+                )
+
+                // Update state
+                _scannedDocuments.value = _scannedDocuments.value.toMutableList().apply { add(doc) }
+                _lastScanResult.value = ScanResult(
+                    document = doc,
+                    success = true,
+                    message = "Scanned 1 page from edge camera"
+                )
+
+                // Save document index to disk
+                saveDocumentIndex(context)
+
+                // TTS
+                val ttsMessage = buildString {
+                    append("Document scanned from edge camera. 1 page saved.")
+                    if (ocrText.isNotBlank()) {
+                        val preview = ocrText.take(200)
+                        append(" Text reads: $preview")
+                    }
+                }
+                onScanComplete?.invoke(ttsMessage)
+
+                Log.i(TAG, "Edge camera scan complete: 1 page, OCR=${ocrText.isNotBlank()}")
+            } catch (e: Exception) {
+                Log.e(TAG, "Edge camera scan failed: ${e.message}", e)
+                _lastScanResult.value = ScanResult(
+                    document = ScannedDocument(
+                        id = "error",
+                        title = "Error",
+                        timestamp = System.currentTimeMillis(),
+                        pageCount = 0,
+                        pageFiles = emptyList(),
+                        pdfFile = null,
+                        ocrText = null,
+                        thumbnailPath = null
+                    ),
+                    success = false,
+                    message = "Edge camera scan failed: ${e.message}"
+                )
+                onScanComplete?.invoke("Edge camera scan failed")
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    /**
+     * Cancel a pending edge camera scan request.
+     */
+    fun cancelEdgeScan() {
+        _isEdgeScanning.value = false
+        Log.d(TAG, "Edge camera scan cancelled")
     }
 }
 

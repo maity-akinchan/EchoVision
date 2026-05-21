@@ -1,7 +1,9 @@
 package com.platinumoon.echovision.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -9,15 +11,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.data.prefs.PreferenceKeys
 import com.platinumoon.echovision.data.prefs.PreferencesManager
+import com.platinumoon.echovision.ui.theme.*
 import com.platinumoon.echovision.util.LogExporter
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -79,11 +86,38 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     var modelExpanded   by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 42.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 20.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Text("Settings", fontSize = 22.sp, color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.semantics { contentDescription = "Settings page" })
+        // ── Header ──────────────────────────────────────────────────────────
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.semantics { contentDescription = "Settings page" }
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(listOf(EchoTextMuted, EchoPrimary))
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Settings",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
 
         // ── Edge inference ─────────────────────────────────────────────────
         SectionLabel("Edge Device")
@@ -216,7 +250,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Natural Language Descriptions", modifier = Modifier.semantics { contentDescription = "Toggle Gemini natural language descriptions" })
-                Text("Uses Gemini when online", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text("Uses Gemini when online", style = MaterialTheme.typography.labelSmall, color = EchoTextMuted)
             }
             Switch(
                 checked = geminiNld,
@@ -229,7 +263,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Include Camera Image", modifier = Modifier.semantics { contentDescription = "Toggle camera image inclusion in Gemini requests" })
-                    Text("Higher accuracy, uses more data", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    Text("Higher accuracy, uses more data", style = MaterialTheme.typography.labelSmall, color = EchoTextMuted)
                 }
                 Switch(
                     checked = geminiImage,
@@ -249,7 +283,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
                 Text(
                     if (llmAvailable) "Gemma-3 1B active on device" else "Model not found — push via adb",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (llmAvailable) Color(0xFF4CAF50) else Color.Gray
+                    color = if (llmAvailable) EchoSuccess else EchoTextMuted
                 )
             }
             Switch(
@@ -273,7 +307,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Auto OCR", modifier = Modifier.semantics { contentDescription = "Toggle automatic text detection from Pi camera" })
-                Text("Auto-detect and read text in the environment", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text("Auto-detect and read text in the environment", style = MaterialTheme.typography.labelSmall, color = EchoTextMuted)
             }
             Switch(
                 checked = autoOcrEnabled,
@@ -335,7 +369,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Auto-OCR Scanned Documents", modifier = Modifier.semantics { contentDescription = "Toggle automatic OCR on scanned document pages" })
-                Text("Extract text when scanning documents", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text("Extract text when scanning documents", style = MaterialTheme.typography.labelSmall, color = EchoTextMuted)
             }
             Switch(
                 checked = docAutoOcr,
@@ -368,11 +402,12 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             onClick = { showForgetDlg = true },
             modifier = Modifier.fillMaxWidth().height(52.dp)
                 .semantics { contentDescription = "Forget paired Pi device and start pairing process again" },
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = EchoError)
         ) {
             Icon(Icons.Filled.LinkOff, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Forget Device & Re-Pair")
+            Text("Forget Device & Re-Pair", style = MaterialTheme.typography.labelLarge)
         }
         
         HorizontalDivider()
@@ -392,7 +427,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
                 Text(
                     "Adjusts thresholds for faces too close or too far",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.Gray
+                    color = EchoTextMuted
                 )
             }
             Switch(
@@ -438,7 +473,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
                     Text(
                         reStatus.lastAdjustmentReason,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.Gray
+                        color = EchoTextMuted
                     )
                 }
             }
@@ -523,7 +558,12 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
 }
 
 @Composable

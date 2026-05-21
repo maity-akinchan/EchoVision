@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -28,13 +29,14 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.data.prefs.PreferencesManager
+import com.platinumoon.echovision.ui.theme.Purple40
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.security.SecureRandom
 
-private val Purple  = androidx.compose.ui.graphics.Color(0xFF7C4DFF)
-private val BgDark  = androidx.compose.ui.graphics.Color(0xFF0D0D1A)
-private val TextSub = androidx.compose.ui.graphics.Color(0xFFB0B0C0)
+private val AccentPurple = com.platinumoon.echovision.ui.theme.EchoPrimary
+private val BgDark       = com.platinumoon.echovision.ui.theme.EchoBgDark
+private val TextSub      = com.platinumoon.echovision.ui.theme.EchoTextSecondary
 
 /**
  * PairingScreen — shown on first launch and when the user taps "Forget & Re-Pair".
@@ -88,7 +90,7 @@ fun PairingScreen(onPaired: () -> Unit) {
         Text(
             "Pair EchoVision",
             fontSize = 26.sp,
-            color = Purple,
+            color = androidx.compose.ui.graphics.Color.Magenta,
             modifier = Modifier.semantics { contentDescription = "Pair EchoVision heading" }
         )
 
@@ -100,20 +102,17 @@ fun PairingScreen(onPaired: () -> Unit) {
         )
 
         // QR code display
-        if (qrBitmap != null) {
-            Box(
-                modifier = Modifier
-                    .size(260.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        Purple.copy(alpha = pulseAlpha),
-                    )
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(androidx.compose.ui.graphics.Color.White)
-                    .semantics { contentDescription = "QR code for pairing" },
-                contentAlignment = Alignment.Center
-            ) {
+            if (qrBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .size(260.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(androidx.compose.ui.graphics.Color.White)
+                        .semantics { contentDescription = "QR code for pairing" },
+                    contentAlignment = Alignment.Center
+                ) {
                 Image(
                     bitmap = qrBitmap!!.asImageBitmap(),
                     contentDescription = "Pairing QR code",
@@ -125,7 +124,7 @@ fun PairingScreen(onPaired: () -> Unit) {
                 modifier = Modifier.size(260.dp).background(androidx.compose.ui.graphics.Color.DarkGray, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Purple)
+                CircularProgressIndicator(color = androidx.compose.ui.graphics.Color.Red)
             }
         }
 
@@ -155,7 +154,7 @@ fun PairingScreen(onPaired: () -> Unit) {
                     .fillMaxWidth()
                     .height(56.dp)
                     .semantics { contentDescription = "Confirm Pi has scanned QR code" },
-                colors = ButtonDefaults.buttonColors(containerColor = Purple)
+                colors = ButtonDefaults.buttonColors(containerColor = Purple40)
             ) {
                 if (saving) {
                     CircularProgressIndicator(
@@ -184,7 +183,7 @@ fun PairingScreen(onPaired: () -> Unit) {
         } else {
             Text(
                 "✓ Saved — connecting to Pi…",
-                color = androidx.compose.ui.graphics.Color(0xFF4CAF50),
+                color = com.platinumoon.echovision.ui.theme.EchoSuccess,
                 style = MaterialTheme.typography.bodyLarge
             )
         }

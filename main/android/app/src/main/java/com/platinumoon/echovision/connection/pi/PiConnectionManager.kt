@@ -245,6 +245,17 @@ object PiConnectionManager {
                         }
                     }
                 }
+                '4'.code.toByte() -> {
+                    // Trigger '4' = edge camera document scan frame
+                    Log.i(TAG, "Edge camera document scan frame trigger received")
+                    p2pManager?.startOcrReceiver { bitmap ->
+                        // Route the frame to DocumentScannerManager for document processing
+                        appContext?.let { ctx ->
+                            com.platinumoon.echovision.ml.DocumentScannerManager
+                                .processEdgeCameraFrame(ctx, bitmap)
+                        } ?: bitmap.recycle()
+                    }
+                }
             }
         }
     }
@@ -395,6 +406,16 @@ object PiConnectionManager {
         sendCommand(JSONObject().put("action", "stop_engines").toString())
         _enginesRunning.value = "stopping"
         Log.i(TAG, "stop_engines command sent")
+    }
+
+    /**
+     * Request the Pi to capture a high-res frame from the edge camera for document scanning.
+     * The Pi will respond with BLE trigger '4' followed by sending the frame via TCP.
+     */
+    fun requestEdgeDocumentScan() {
+        com.platinumoon.echovision.ml.DocumentScannerManager.markEdgeScanRequested()
+        sendCommand(JSONObject().put("action", "capture_doc_scan_frame").toString())
+        Log.i(TAG, "capture_doc_scan_frame command sent")
     }
 
     /** Post detections from Android-side inference into the logs flow (same format as Pi). */

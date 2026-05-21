@@ -11,12 +11,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -33,6 +37,7 @@ import androidx.core.content.ContextCompat
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ml.AndroidInferenceEngine
+import com.platinumoon.echovision.ui.theme.*
 import kotlinx.coroutines.*
 import java.io.DataInputStream
 import java.net.InetSocketAddress
@@ -87,23 +92,49 @@ fun LiveStreamScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
+            .padding(20.dp)
             .semantics { contentDescription = "Live stream screen" },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            "Live Camera Stream",
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.semantics { contentDescription = "Live stream heading" }
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            if (edgeEnabled) "Wi-Fi Direct stream from Pi. Edge inference and speech stay active."
-            else "Android camera with on-device YOLO inference.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.Gray,
-            textAlign = TextAlign.Center
-        )
+        // ── Header ──────────────────────────────────────────────────────────
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "Live stream heading" }
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(listOf(EchoError, EchoTertiary))
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Sensors,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    "Live Camera",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    if (edgeEnabled) "Wi-Fi Direct stream from Pi"
+                    else "Android camera with on-device YOLO",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(16.dp))
 
         Button(
@@ -149,20 +180,29 @@ fun LiveStreamScreen() {
                     statusMsg = "Stopped"
                 }
             },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .semantics {
+                    contentDescription = if (isLiveStreaming) "Stop live stream" else "Start live stream"
+                },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (isLiveStreaming) MaterialTheme.colorScheme.error
-                                 else MaterialTheme.colorScheme.primary
-            ),
-            modifier = Modifier.semantics {
-                contentDescription = if (isLiveStreaming) "Stop live stream" else "Start live stream"
-            }
+                containerColor = if (isLiveStreaming) EchoError else EchoPrimary,
+                contentColor = Color.White
+            )
         ) {
-            Text(if (isLiveStreaming) "Stop" else if (edgeEnabled) "Start Wi-Fi Direct Stream" else "Start Android Inference")
+            Text(
+                if (isLiveStreaming) "Stop"
+                else if (edgeEnabled) "Start Wi-Fi Direct Stream"
+                else "Start Android Inference",
+                style = MaterialTheme.typography.labelLarge
+            )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(statusMsg, style = MaterialTheme.typography.labelMedium, color = Color.Gray)
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(statusMsg, style = MaterialTheme.typography.labelMedium, color = EchoTextSecondary)
+        Spacer(modifier = Modifier.height(10.dp))
 
         // ── Mode 1: Pi stream with detection overlay ──────────────────────
         if (edgeEnabled && isLiveStreaming) {
@@ -190,11 +230,11 @@ fun LiveStreamScreen() {
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
                 "Frames: $frameCount | Detections: ${edgeDetections.size}",
                 style = MaterialTheme.typography.labelMedium,
-                color = Color(0xFF4CAF50),
+                color = EchoSuccess,
                 modifier = Modifier.semantics { contentDescription = "Frames received: $frameCount" }
             )
         }
@@ -221,7 +261,7 @@ fun LiveStreamScreen() {
                 Text(
                     detections.take(3).joinToString(" · ") { "${it.label} (${(it.confidence * 100).toInt()}%)" },
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF4CAF50)
+                    color = EchoSuccess
                 )
             }
         }
