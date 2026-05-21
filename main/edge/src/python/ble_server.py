@@ -25,7 +25,7 @@ BT_FORGET_TRIGGER = "/tmp/echovision/bt_forget.trigger"
 BT_RESET_TRIGGER  = "/tmp/echovision/bt_reset.trigger"
 
 DEFAULT = dict(
-    inference_model="yolox", inference_delay=0.05, volume=50,
+    inference_model="yolo11n_float16", inference_delay=0.05, volume=50,
     inference_running=True, silence_timer_duration=5.0,
     language="en", deep_sleep_threshold=30.0,
     auto_ocr_enabled=True, ocr_scan_interval=5,

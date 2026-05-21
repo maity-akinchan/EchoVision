@@ -89,7 +89,7 @@ class PreferencesManager(private val context: Context) {
     val pairedDeviceId: Flow<String>  = observe(PreferenceKeys.PAIRED_DEVICE_ID, "")
     val volume: Flow<Int>           = observe(PreferenceKeys.VOLUME, 50)
     val inferenceDelay: Flow<Float> = observe(PreferenceKeys.INFERENCE_DELAY, 0.05f)
-    val inferenceModel: Flow<String>      = observe(PreferenceKeys.INFERENCE_MODEL, "yolox")
+    val inferenceModel: Flow<String>      = observe(PreferenceKeys.INFERENCE_MODEL, "yolo11n_float16")
     val edgeInferenceEnabled: Flow<Boolean> = observe(PreferenceKeys.EDGE_INFERENCE_ENABLED, true)
     val geminiNldEnabled: Flow<Boolean>   = observe(PreferenceKeys.GEMINI_NLD_ENABLED, false)
     val geminiImageEnabled: Flow<Boolean> = observe(PreferenceKeys.GEMINI_IMAGE_ENABLED, false)

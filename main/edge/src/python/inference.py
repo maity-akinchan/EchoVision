@@ -21,7 +21,7 @@ log = logging.getLogger("inference")
 PIN_VOL_UP, PIN_VOL_DN, PIN_PAIR = 23, 24, 25
 
 DEFAULT = dict(
-    inference_model="yolox", inference_delay=0.05, volume=50,
+    inference_model="yolo11n_float16", inference_delay=0.05, volume=50,
     inference_running=True, silence_timer_duration=5.0,
     language="en", deep_sleep_threshold=30.0, live_stream=False,
     motion_threshold=0.01,
@@ -55,7 +55,7 @@ class InferenceEngine:
         self.input_details = []
         self.output_details = []
         self.labels = []
-        self.model_name = self.settings.get("inference_model", "yolox")
+        self.model_name = self.settings.get("inference_model", "yolo11n_float16")
         self._load_model()
         self._reinit_count = 0
         self._last_reinit = 0.0
@@ -196,7 +196,7 @@ class InferenceEngine:
 
     # ── Model ──────────────────────────────────────────────────────────────────
     def _load_model(self):
-        name = self.settings.get("inference_model", "yolox")
+        name = self.settings.get("inference_model", "yolo11n_float16")
         self.model_name = name
         base = os.path.dirname(os.path.abspath(__file__))
 
@@ -213,6 +213,8 @@ class InferenceEngine:
             os.path.join(flat_models_dir, f"{name}_labels.txt"),
             os.path.join(legacy_models_dir, name, "labels.txt"),
             os.path.join(legacy_models_dir, f"{name}-tflite-float", "labels.txt"),
+            os.path.join(flat_models_dir, "yolox_labels.txt"),
+            os.path.join(legacy_models_dir, "yolox", "labels.txt"),
         ]
 
         mp = next((p for p in model_candidates if os.path.exists(p)), model_candidates[0])
@@ -239,7 +241,33 @@ class InferenceEngine:
             self.input_details  = self.interpreter.get_input_details()
             self.output_details = self.interpreter.get_output_details()
             self._model_error = ""
-            log.info(f"Model loaded: {name} ({mp}, {size} bytes)")
+
+            # Dynamic shape analysis
+            self.input_shape = self.input_details[0]["shape"]
+            self.input_height = int(self.input_shape[1])
+            self.input_width = int(self.input_shape[2])
+            self.input_dtype = self.input_details[0]["dtype"]
+            self.is_float_input = (self.input_dtype == np.float32)
+
+            num_outputs = len(self.output_details)
+            self.is_classifier = False
+            self.is_modern_yolo = False
+            self.is_general_detector = False
+
+            if num_outputs == 1:
+                out_shape = self.output_details[0]["shape"]
+                if len(out_shape) == 2:
+                    self.is_classifier = True
+                elif len(out_shape) == 3:
+                    self.is_modern_yolo = True
+            elif num_outputs >= 3:
+                self.is_general_detector = True
+
+            log.info(
+                f"Model loaded: {name} ({mp}, {size} bytes, width={self.input_width}, height={self.input_height}, "
+                f"is_float={self.is_float_input}, classifier={self.is_classifier}, modern_yolo={self.is_modern_yolo}, "
+                f"general_detector={self.is_general_detector})"
+            )
         except Exception as e:
             self._model_error = f"{type(e).__name__}: {e}"
             log.error(f"Model load failed for {name}: {self._model_error}")
@@ -435,30 +463,84 @@ class InferenceEngine:
                  
         return motion_score > motion_threshold
 
-    # ── YOLOX post-process ─────────────────────────────────────────────────────
-    @staticmethod
-    def _deq(tensor, qp):
+    # ── TFLite Dequantization Helper ──────────────────────────────────────────
+    def _deq_tensor(self, tensor, detail):
+        if detail.get("dtype") == np.float32:
+            return tensor
+        qp = detail.get("quantization_parameters", {})
+        if not qp:
+            return tensor.astype(np.float32)
         s = qp.get("scales", [qp.get("scale", 1.0)])[0]
         z = qp.get("zero_points", [qp.get("zero_point", 0)])[0]
         return (tensor.astype(np.float32) - z) * s
 
-    def _postprocess(self, boxes_r, scores_r, cls_r):
-        boxes  = self._deq(boxes_r,  self.output_details[0]["quantization_parameters"])[0]
-        scores = self._deq(scores_r, self.output_details[1]["quantization_parameters"])[0]
-        cls    = cls_r[0].astype(np.int32)
+    # ── NumPy NMS Helper for Modern YOLO ──────────────────────────────────────
+    @staticmethod
+    def _numpy_nms(boxes, confidences, class_ids, iou_threshold=0.45):
+        keep = []
+        unique_classes = np.unique(class_ids)
+        for c in unique_classes:
+            idxs = np.where(class_ids == c)[0]
+            idxs = idxs[np.argsort(confidences[idxs])[::-1]]
+            while len(idxs) > 0:
+                best_idx = idxs[0]
+                keep.append(best_idx)
+                if len(idxs) == 1:
+                    break
+                ymin_best, xmin_best, ymax_best, xmax_best = boxes[best_idx]
+                ymins, xmins, ymaxs, xmaxs = boxes[idxs[1:]].T
+                
+                int_ymin = np.maximum(ymin_best, ymins)
+                int_xmin = np.maximum(xmin_best, xmins)
+                int_ymax = np.minimum(ymax_best, ymaxs)
+                int_xmax = np.minimum(xmax_best, xmaxs)
+                
+                int_h = np.maximum(0.0, int_ymax - int_ymin)
+                int_w = np.maximum(0.0, int_xmax - int_xmin)
+                int_area = int_h * int_w
+                
+                area_best = (ymax_best - ymin_best) * (xmax_best - xmin_best)
+                areas = (ymaxs - ymins) * (xmaxs - xmins)
+                union_area = area_best + areas - int_area
+                
+                ious = np.zeros_like(union_area)
+                nonzero = union_area > 0.0
+                ious[nonzero] = int_area[nonzero] / union_area[nonzero]
+                
+                idxs = idxs[1:][ious <= iou_threshold]
+        return keep
+
+    # ── Post-processors ───────────────────────────────────────────────────────
+    def _postprocess_general_detector(self, boxes_r, scores_r, cls_r):
+        boxes = self._deq_tensor(boxes_r, self.output_details[0])[0]
+        scores = self._deq_tensor(scores_r, self.output_details[1])
+        if len(scores.shape) > 1:
+            scores = scores[0]
+        cls = cls_r[0].astype(np.int32)
+        
         out = []
         for i in range(len(scores)):
             sc = float(scores[i])
-            if sc < 0.45: continue
+            if sc < 0.40: continue
             cid = int(cls[i])
             label = self.labels[cid] if cid < len(self.labels) else "unknown"
-            cx, cy, w, h = boxes[i]
-            xmin = max(0.0, (cx - w/2) / 640.0)
-            xmax = min(1.0, (cx + w/2) / 640.0)
-            ymin = max(0.0, (cy - h/2) / 640.0)
-            ymax = min(1.0, (cy + h/2) / 640.0)
+            
+            raw_cx, raw_cy, raw_w, raw_h = boxes[i]
+            is_pixel_space = (abs(raw_cx) > 1.0 or abs(raw_cy) > 1.0 or abs(raw_w) > 1.0 or abs(raw_h) > 1.0)
+            
+            cx = raw_cx / self.input_width if is_pixel_space else raw_cx
+            cy = raw_cy / self.input_height if is_pixel_space else raw_cy
+            w = raw_w / self.input_width if is_pixel_space else raw_w
+            h = raw_h / self.input_height if is_pixel_space else raw_h
+            
+            xmin = max(0.0, cx - w/2)
+            xmax = min(1.0, cx + w/2)
+            ymin = max(0.0, cy - h/2)
+            ymax = min(1.0, cy + h/2)
+            
             if xmax <= xmin or ymax <= ymin: continue
-            bh = ymax - ymin; cx_n = xmin + (xmax - xmin) / 2
+            bh = ymax - ymin
+            cx_n = xmin + (xmax - xmin) / 2
             dir_ = "left" if cx_n < 0.33 else ("right" if cx_n > 0.67 else "center")
             prox = "very close" if bh > 0.5 else ("close" if bh > 0.3 else ("near" if bh > 0.15 else "far"))
             out.append(dict(label=label, direction=dir_, proximity=prox,
@@ -466,11 +548,9 @@ class InferenceEngine:
                             box=[round(ymin,3), round(xmin,3), round(ymax,3), round(xmax,3)]))
         return out
 
-    # ── MobileNetV3 classifier post-process ────────────────────────────────────
     def _postprocess_classifier(self, logits):
-        """MobileNetV3 outputs [1,1000] float logits → top-3 pseudo-detections."""
+        """Classifier outputs [1, num_classes] → top-3 pseudo-detections."""
         probs = logits[0]
-        # Softmax
         exp_p = np.exp(probs - np.max(probs))
         probs = exp_p / exp_p.sum()
         top_idx = np.argsort(probs)[-3:][::-1]
@@ -482,37 +562,9 @@ class InferenceEngine:
             label = self.labels[idx] if idx < len(self.labels) else f"class_{idx}"
             out.append(dict(
                 label=label, direction="center", proximity="unknown",
-                confidence=round(conf, 3)
+                confidence=round(conf, 3),
+                box=[0.0, 0.0, 1.0, 1.0]
             ))
-        return out
-
-    # ── RF-DETR post-process ───────────────────────────────────────────────────
-    def _postprocess_rfdetr(self, boxes_r, logits_r, classes_r):
-        """RF-DETR outputs: boxes [1,300,4], logits [1,300], classes [1,300]."""
-        boxes = boxes_r[0]   # float32 [300, 4]
-        scores = logits_r[0] # float32 [300]
-        cls = classes_r[0]   # int32   [300]
-        out = []
-        for i in range(len(scores)):
-            sc = float(scores[i])
-            if sc < 0.45:
-                continue
-            cid = int(cls[i])
-            label = self.labels[cid] if cid < len(self.labels) else "unknown"
-            cx, cy, w, h = boxes[i]
-            xmin = max(0.0, (cx - w/2) / 560.0)
-            xmax = min(1.0, (cx + w/2) / 560.0)
-            ymin = max(0.0, (cy - h/2) / 560.0)
-            ymax = min(1.0, (cy + h/2) / 560.0)
-            if xmax <= xmin or ymax <= ymin:
-                continue
-            bh = ymax - ymin
-            cx_n = xmin + (xmax - xmin) / 2
-            dir_ = "left" if cx_n < 0.33 else ("right" if cx_n > 0.67 else "center")
-            prox = "very close" if bh > 0.5 else ("close" if bh > 0.3 else ("near" if bh > 0.15 else "far"))
-            out.append(dict(label=label, direction=dir_, proximity=prox,
-                            confidence=round(sc, 3),
-                            box=[round(ymin,3), round(xmin,3), round(ymax,3), round(xmax,3)]))
         return out
 
     # ── Traffic light color heuristic ──────────────────────────────────────────
@@ -815,12 +867,15 @@ class InferenceEngine:
             log.debug("Performing forced check")
 
         # Dispatch to the correct model postprocessor
-        if self.model_name.startswith("mobilenet"):
+        if self.is_classifier:
             self._run_classifier(frame, delay)
-        elif self.model_name == "rf_detr":
-            self._run_rfdetr(frame, delay)
+        elif self.is_modern_yolo:
+            self._run_modern_yolo(frame, delay)
+        elif self.is_general_detector:
+            self._run_general_detector(frame, delay)
         else:
-            self._run_yolox(frame, delay)
+            log.warning(f"Unknown model shape signature for {self.model_name}, falling back to general detector")
+            self._run_general_detector(frame, delay)
 
         # ── Auto-OCR: capture frame every N-th inference cycle ─────────────
         if self.settings.get("auto_ocr_enabled", True):
@@ -833,48 +888,116 @@ class InferenceEngine:
                 self._last_auto_ocr_ts = now_ocr
                 self._auto_ocr_capture(frame)
 
-    def _run_yolox(self, frame, delay):
-        inp = np.expand_dims(cv2.cvtColor(cv2.resize(frame, (640, 640)), cv2.COLOR_BGR2RGB), 0)
+    def _run_general_detector(self, frame, delay):
+        resized = cv2.resize(frame, (self.input_width, self.input_height))
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        if self.is_float_input:
+            inp = np.expand_dims(rgb.astype(np.float32) / 255.0, 0)
+        else:
+            inp = np.expand_dims(rgb.astype(self.input_dtype), 0)
+            
         self.interpreter.set_tensor(self.input_details[0]["index"], inp)
         self.interpreter.invoke()
-        dets = self._postprocess(
-            self.interpreter.get_tensor(self.output_details[0]["index"]),
-            self.interpreter.get_tensor(self.output_details[1]["index"]),
-            self.interpreter.get_tensor(self.output_details[2]["index"]),
-        )
+        
+        boxes_r = self.interpreter.get_tensor(self.output_details[0]["index"])
+        scores_r = self.interpreter.get_tensor(self.output_details[1]["index"])
+        cls_r = self.interpreter.get_tensor(self.output_details[2]["index"])
+        
+        dets = self._postprocess_general_detector(boxes_r, scores_r, cls_r)
+        if dets:
+            log.info(f"Detections: {[d['label'] for d in dets]}")
+            self._announce(dets, frame)
+        time.sleep(delay)
+
+    def _run_modern_yolo(self, frame, delay):
+        resized = cv2.resize(frame, (self.input_width, self.input_height))
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        if self.is_float_input:
+            inp = np.expand_dims(rgb.astype(np.float32) / 255.0, 0)
+        else:
+            inp = np.expand_dims(rgb.astype(self.input_dtype), 0)
+            
+        self.interpreter.set_tensor(self.input_details[0]["index"], inp)
+        self.interpreter.invoke()
+        
+        raw_output = self.interpreter.get_tensor(self.output_details[0]["index"])
+        output = self._deq_tensor(raw_output, self.output_details[0])[0]
+        output = output.T
+        
+        num_features = output.shape[1]
+        
+        boxes = output[:, 0:4]
+        scores = output[:, 4:]
+        
+        class_ids = np.argmax(scores, axis=1)
+        confidences = np.max(scores, axis=1)
+        
+        mask = confidences >= 0.40
+        if not np.any(mask):
+            time.sleep(delay)
+            return
+            
+        boxes = boxes[mask]
+        confidences = confidences[mask]
+        class_ids = class_ids[mask]
+        
+        raw_cx, raw_cy, raw_w, raw_h = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+        is_pixel_space = (np.any(raw_cx > 1.0) or np.any(raw_cy > 1.0) or np.any(raw_w > 1.0) or np.any(raw_h > 1.0))
+        
+        cx = raw_cx / self.input_width if is_pixel_space else raw_cx
+        cy = raw_cy / self.input_height if is_pixel_space else raw_cy
+        w = raw_w / self.input_width if is_pixel_space else raw_w
+        h = raw_h / self.input_height if is_pixel_space else raw_h
+        
+        xmin = np.clip(cx - w / 2, 0.0, 1.0)
+        xmax = np.clip(cx + w / 2, 0.0, 1.0)
+        ymin = np.clip(cy - h / 2, 0.0, 1.0)
+        ymax = np.clip(cy + h / 2, 0.0, 1.0)
+        
+        yxyx_boxes = np.stack([ymin, xmin, ymax, xmax], axis=1)
+        
+        keep_indices = self._numpy_nms(yxyx_boxes, confidences, class_ids)
+        
+        dets = []
+        for idx in keep_indices:
+            sc = confidences[idx]
+            cid = class_ids[idx]
+            label = self.labels[cid] if cid < len(self.labels) else "unknown"
+            box = yxyx_boxes[idx]
+            
+            bh = box[2] - box[0]
+            cx_n = box[1] + (box[3] - box[1]) / 2
+            dir_ = "left" if cx_n < 0.33 else ("right" if cx_n > 0.67 else "center")
+            prox = "very close" if bh > 0.5 else ("close" if bh > 0.3 else ("near" if bh > 0.15 else "far"))
+            
+            dets.append(dict(
+                label=label, direction=dir_, proximity=prox,
+                confidence=round(float(sc), 3),
+                box=[round(float(box[0]), 3), round(float(box[1]), 3), round(float(box[2]), 3), round(float(box[3]), 3)]
+            ))
+            
         if dets:
             log.info(f"Detections: {[d['label'] for d in dets]}")
             self._announce(dets, frame)
         time.sleep(delay)
 
     def _run_classifier(self, frame, delay):
-        """Run MobileNetV3 classifier — 224×224 float input, [1,1000] output."""
-        resized = cv2.resize(frame, (224, 224))
-        inp = np.expand_dims(resized.astype(np.float32) / 255.0, 0)
+        resized = cv2.resize(frame, (self.input_width, self.input_height))
+        if self.is_float_input:
+            inp = np.expand_dims(resized.astype(np.float32) / 255.0, 0)
+        else:
+            inp = np.expand_dims(resized.astype(self.input_dtype), 0)
+            
         self.interpreter.set_tensor(self.input_details[0]["index"], inp)
         self.interpreter.invoke()
-        dets = self._postprocess_classifier(
-            self.interpreter.get_tensor(self.output_details[0]["index"])
-        )
+        
+        raw_output = self.interpreter.get_tensor(self.output_details[0]["index"])
+        logits = self._deq_tensor(raw_output, self.output_details[0])
+        
+        dets = self._postprocess_classifier(logits)
         if dets:
             log.info(f"Classifications: {[d['label'] for d in dets]}")
             self._announce(dets)
-        time.sleep(delay)
-
-    def _run_rfdetr(self, frame, delay):
-        """Run RF-DETR detector — 560×560 float input, 3 outputs."""
-        resized = cv2.resize(frame, (560, 560))
-        inp = np.expand_dims(resized.astype(np.float32) / 255.0, 0)
-        self.interpreter.set_tensor(self.input_details[0]["index"], inp)
-        self.interpreter.invoke()
-        dets = self._postprocess_rfdetr(
-            self.interpreter.get_tensor(self.output_details[0]["index"]),
-            self.interpreter.get_tensor(self.output_details[1]["index"]),
-            self.interpreter.get_tensor(self.output_details[2]["index"]),
-        )
-        if dets:
-            log.info(f"RF-DETR detections: {[d['label'] for d in dets]}")
-            self._announce(dets, frame)
         time.sleep(delay)
 
 

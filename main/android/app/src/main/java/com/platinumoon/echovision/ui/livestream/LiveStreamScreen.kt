@@ -61,7 +61,7 @@ fun LiveStreamScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { PreferencesManager.getInstance(context) }
     val edgeEnabled by prefs.edgeInferenceEnabled.collectAsState(initial = true)
-    val inferenceModel by prefs.inferenceModel.collectAsState(initial = "yolox")
+    val inferenceModel by prefs.inferenceModel.collectAsState(initial = "yolo11n_float16")
     val logs by PiConnectionManager.logs.collectAsState()
     val edgeDetections = remember(logs) { parseLatestEdgeDetections(logs) }
 

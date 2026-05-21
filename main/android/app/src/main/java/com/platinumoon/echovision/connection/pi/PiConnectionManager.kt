@@ -37,6 +37,7 @@ object PiConnectionManager {
     private val triggerChar = characteristicOf("0000ffe0-0000-1000-8000-00805f9b34fb", "0000ffe3-0000-1000-8000-00805f9b34fb")
 
     // ── State ─────────────────────────────────────────────────────────────────
+    private var appContext: Context? = null
     private var peripheral: Peripheral? = null
     private var p2pManager: P2pManager? = null
     var faceEngine: FaceRecognitionEngine? = null
@@ -44,9 +45,10 @@ object PiConnectionManager {
     private var lastDetectionSpeechMs = 0L
     private var lastDetectionSpeech = ""
 
-    private var appContext: Context? = null
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
+    private var connectionJob: Job? = null
+    private val connectionMutex = Mutex()
 
     private val _logs             = MutableStateFlow<List<String>>(emptyList())
     private val _connectionStatus = MutableStateFlow("Disconnected")
@@ -131,81 +133,108 @@ object PiConnectionManager {
 
     // ── Connect with exponential backoff ──────────────────────────────────────
     fun connect() {
-        if (_connectionStatus.value == "Connected") return
+        if (_connectionStatus.value == "Connected" || _connectionStatus.value == "Connecting…") return
         scope.launch {
-            var attempt = 0
-            var delay = RECONNECT_DELAYS_MS
-            while (isActive) {
-                attempt++
-                _connectionStatus.value = if (attempt == 1) "Scanning…" else "Reconnecting… (#$attempt)"
+            connectionMutex.withLock {
+                connectionJob?.cancelAndJoin()
+                
+                // Disconnect old peripheral cleanly if exists
                 try {
-                    val scanner = Scanner { filters = listOf(Filter.Service(serviceUuid)) }
-                    val advert  = withTimeoutOrNull(8_000) { scanner.advertisements.first() }
-
-                    if (advert == null) {
-                        _connectionStatus.value = "Pi not found"
-                        delay(delay)
-                        delay = minOf(delay * 2, 30_000)
-                        continue
-                    }
-
-                    _connectionStatus.value = "Connecting…"
-                    val peri = peripheral(advert)
-                    peri.connect()
-                    peripheral = peri
-                    delay = RECONNECT_DELAYS_MS  // reset on success
-
-                    _connectionStatus.value = "Connected"
-                    _standaloneMode.value   = false
-                    attempt = 0
-
-                    // Send CONNECT command + get MAC for pair_confirm
-                    writeMutex.withLock {
-                        peri.write(rxChar, "CONNECT".toByteArray(), WriteType.WithResponse)
-                    }
-
-                    // Send language setting
-                    val prefs = PreferencesManager.getInstance(appContext!!)
-                    val lang  = prefs.language.firstOrNull() ?: "en"
-                    sendCommand(JSONObject().apply {
-                        put("action", "set_language")
-                        put("language", lang)
-                    }.toString())
-
-                    // Send local IP address for streaming fallback
-                    val ip = getLocalIpAddress()
-                    if (ip != null) {
-                        Log.i(TAG, "Sending local IP to Pi: $ip")
-                        sendCommand(JSONObject().apply {
-                            put("action", "update_settings")
-                            put("data", JSONObject().put("stream_host", ip))
-                        }.toString())
-                    }
-
-                    // Launch observers
-                    val j1 = launch { observeTrigger(peri) }
-                    val j2 = launch { observeTx(peri) }
-                    val j3 = launch { heartbeatWatchdog() }
-
-                    if (prefs.edgeInferenceEnabled.firstOrNull() != false) {
-                        startEngines()
-                    }
-
-                    // Wait for disconnect
-                    peri.state.first { it is State.Disconnected }
-                    j1.cancel(); j2.cancel(); j3.cancel()
-
-                    _connectionStatus.value = "Disconnected"
-                    Log.w(TAG, "BLE disconnected — will retry")
-
-                } catch (e: CancellationException) {
-                    break
+                    peripheral?.disconnect()
                 } catch (e: Exception) {
-                    Log.e(TAG, "BLE error: ${e.message}")
-                    _connectionStatus.value = "Error: ${e.message}"
+                    Log.e(TAG, "Error disconnecting old peripheral: ${e.message}")
                 }
-                delay(delay)
-                delay = minOf(delay * 2, 30_000)
+                peripheral = null
+
+                connectionJob = scope.launch {
+                    var attempt = 0
+                    var delay = RECONNECT_DELAYS_MS
+                    var peri: Peripheral? = null
+                    try {
+                        while (isActive) {
+                            attempt++
+                            _connectionStatus.value = if (attempt == 1) "Scanning…" else "Reconnecting… (#$attempt)"
+                            try {
+                                val scanner = Scanner { filters = listOf(Filter.Service(serviceUuid)) }
+                                val advert  = withTimeoutOrNull(8_000) { scanner.advertisements.first() }
+
+                                if (advert == null) {
+                                    _connectionStatus.value = "Pi not found"
+                                    delay(delay)
+                                    delay = minOf(delay * 2, 30_000)
+                                    continue
+                                }
+
+                                _connectionStatus.value = "Connecting…"
+                                peri = peripheral(advert)
+                                peri.connect()
+                                peripheral = peri
+                                delay = RECONNECT_DELAYS_MS  // reset on success
+
+                                _connectionStatus.value = "Connected"
+                                _standaloneMode.value   = false
+                                attempt = 0
+
+                                // Send CONNECT command + get MAC for pair_confirm
+                                writeMutex.withLock {
+                                    peri.write(rxChar, "CONNECT".toByteArray(), WriteType.WithResponse)
+                                }
+
+                                // Send language setting
+                                val prefs = PreferencesManager.getInstance(appContext!!)
+                                val lang  = prefs.language.firstOrNull() ?: "en"
+                                sendCommand(JSONObject().apply {
+                                    put("action", "set_language")
+                                    put("language", lang)
+                                }.toString())
+
+                                // Send local IP address for streaming fallback
+                                val ip = getLocalIpAddress()
+                                if (ip != null) {
+                                    Log.i(TAG, "Sending local IP to Pi: $ip")
+                                    sendCommand(JSONObject().apply {
+                                        put("action", "update_settings")
+                                        put("data", JSONObject().put("stream_host", ip))
+                                    }.toString())
+                                }
+
+                                // Launch observers
+                                val j1 = launch { observeTrigger(peri) }
+                                val j2 = launch { observeTx(peri) }
+                                val j3 = launch { heartbeatWatchdog() }
+
+                                if (prefs.edgeInferenceEnabled.firstOrNull() != false) {
+                                    startEngines()
+                                }
+
+                                // Wait for disconnect
+                                peri.state.first { it is State.Disconnected }
+                                j1.cancel(); j2.cancel(); j3.cancel()
+
+                                _connectionStatus.value = "Disconnected"
+                                Log.w(TAG, "BLE disconnected — will retry")
+
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.e(TAG, "BLE error: ${e.message}")
+                                _connectionStatus.value = "Error: ${e.message}"
+                            }
+                            delay(delay)
+                            delay = minOf(delay * 2, 30_000)
+                        }
+                    } finally {
+                        try {
+                            peri?.disconnect()
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Finally block disconnect failed: ${e.message}")
+                        }
+                        if (peripheral == peri) {
+                            peripheral = null
+                        }
+                        _connectionStatus.value = "Disconnected"
+                    }
+                }
             }
         }
     }
@@ -305,7 +334,7 @@ object PiConnectionManager {
                             val piSettings = mutableMapOf<String, Any?>()
                             if (settingsData.has("volume")) piSettings["volume"] = settingsData.optInt("volume", 50)
                             if (settingsData.has("inference_delay")) piSettings["inference_delay"] = settingsData.optDouble("inference_delay", 0.05)
-                            if (settingsData.has("inference_model")) piSettings["inference_model"] = settingsData.optString("inference_model", "yolox")
+                            if (settingsData.has("inference_model")) piSettings["inference_model"] = settingsData.optString("inference_model", "yolo11n_float16")
                             if (settingsData.has("language")) piSettings["language"] = settingsData.optString("language", "en")
                             if (settingsData.has("inference_running")) piSettings["inference_running"] = settingsData.optBoolean("inference_running", true)
                             appContext?.let { ctx ->
@@ -504,7 +533,10 @@ object PiConnectionManager {
     fun forgetDevice() {
         sendCommand("FORGET_DEVICE")
         scope.launch {
-            appContext?.let { PreferencesManager.getInstance(it).forgetDevice() }
+            val ctx = appContext
+            if (ctx != null) {
+                PreferencesManager.getInstance(ctx).forgetDevice()
+            }
         }
     }
 
@@ -515,9 +547,12 @@ object PiConnectionManager {
             put("language", tag)
         }.toString())
         scope.launch {
-            appContext?.let { PreferencesManager.getInstance(it).set(
-                com.platinumoon.echovision.data.prefs.PreferenceKeys.LANGUAGE, tag
-            )}
+            val ctx = appContext
+            if (ctx != null) {
+                PreferencesManager.getInstance(ctx).set(
+                    com.platinumoon.echovision.data.prefs.PreferenceKeys.LANGUAGE, tag
+                )
+            }
         }
         faceEngine?.setLanguage(locale)
     }
@@ -670,6 +705,7 @@ object PiConnectionManager {
     fun shutdown() {
         scope.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        connectionJob = null
         p2pManager?.shutdown()
         p2pManager = null
         faceEngine?.shutdown()

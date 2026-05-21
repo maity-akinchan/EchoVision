@@ -41,10 +41,10 @@ private data class ModelOption(
 )
 
 private val MODEL_OPTIONS = listOf(
-    ModelOption("yolox", "YOLOX (Recommended)"),
+    ModelOption("yolo11n_float16", "YOLO11n (Recommended, Float16)"),
+    ModelOption("yolox", "YOLOX (Legacy)"),
     ModelOption("yolov8n_float32", "YOLOv8n (Android Standalone)", requiresAndroid = true),
     ModelOption("rf_detr", "RF-DETR (Accurate, Android only)", requiresAndroid = true),
-    ModelOption("yolo11n_float16", "YOLO11n (Ultra-light, Float16)"),
     ModelOption("yolo26n_float16", "YOLO26n (Compact, Float16)"),
     ModelOption("yolo26n_float32", "YOLO26n (Precise, Float32)"),
     ModelOption("densenet121", "DenseNet121 (Alternative Classifier)"),
@@ -83,7 +83,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     val inferenceDelayPref by prefs.inferenceDelay.collectAsState(initial = 0.05f)
     val edgeEnabled       by prefs.edgeInferenceEnabled.collectAsState(initial = true)
     // Feature 1: Model selection
-    val inferenceModel    by prefs.inferenceModel.collectAsState(initial = "yolox")
+    val inferenceModel    by prefs.inferenceModel.collectAsState(initial = "yolo11n_float16")
     // Feature 3: Gemini settings
     val geminiNld         by prefs.geminiNldEnabled.collectAsState(initial = false)
     val geminiImage       by prefs.geminiImageEnabled.collectAsState(initial = false)
@@ -183,7 +183,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             modifier = Modifier.semantics { contentDescription = "Inference model selector" }
         ) {
             OutlinedTextField(
-                value = MODEL_OPTIONS.firstOrNull { it.id == inferenceModel }?.displayName ?: "YOLOX (Recommended)",
+                value = MODEL_OPTIONS.firstOrNull { it.id == inferenceModel }?.displayName ?: "YOLO11n (Recommended, Float16)",
                 onValueChange = {},
                 readOnly = true,
                 label = { Text("Active Model") },
