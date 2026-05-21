@@ -328,7 +328,12 @@ class BLEServer:
                                     self._notify(TRIGGER_UUID, "3")
                                     asyncio.run_coroutine_threadsafe(
                                         self._reset_trigger(), self._loop)
-                                elif msg_type == \"doc_scan_ready\":\r\n                                    # Trigger '4' for document scan frame\r\n                                    self._notify(TRIGGER_UUID, \"4\")\r\n                                    asyncio.run_coroutine_threadsafe(\r\n                                        self._reset_trigger(), self._loop)\r\n                                else:
+                                elif msg_type == "doc_scan_ready":
+                                    # Trigger '4' for document scan frame
+                                    self._notify(TRIGGER_UUID, "4")
+                                    asyncio.run_coroutine_threadsafe(
+                                        self._reset_trigger(), self._loop)
+                                else:
                                     self._notify(TX_UUID, json.dumps(msg))
                         except json.JSONDecodeError as e:
                             log.debug(f"Detection parse JSON error: {e}")

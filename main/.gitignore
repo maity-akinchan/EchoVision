@@ -26,3 +26,4 @@ __pycache__/
 # Zig
 zig-out/
 zig-cache/
+.fake
