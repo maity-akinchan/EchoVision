@@ -43,9 +43,32 @@ class BLEServer:
         self.a = a
         self.sf = os.path.join(a.config, "settings.json")
         self.pf = os.path.join(a.config, "paired_devices.json")
+        self.sec_file = os.path.join(a.config, "device_secret.hex")
         self.connected = False
         self.server = None
         self._ble_mac = None  # MAC of currently connected Android device
+
+    def _get_or_create_secret(self) -> str:
+        os.makedirs(os.path.dirname(self.sec_file), exist_ok=True)
+        if os.path.exists(self.sec_file):
+            try:
+                with open(self.sec_file, "r") as f:
+                    sec = f.read().strip()
+                    if len(sec) == 64:  # 32 bytes hex encoded = 64 characters
+                        return sec
+            except Exception:
+                pass
+        # Generate new one
+        import secrets
+        sec = secrets.token_hex(32)
+        try:
+            with open(self.sec_file, "w") as f:
+                f.write(sec)
+            os.chmod(self.sec_file, 0o600)
+            log.info(f"Generated new device secret: {sec}")
+        except Exception as e:
+            log.error(f"Failed to save generated secret: {e}")
+        return sec
         
         # Rate limiting state
         self._last_cmd_ts = 0
@@ -131,10 +154,12 @@ class BLEServer:
                 self.connected = True
                 self._cmd_w.write(json.dumps({"action": "set_connected", "connected": True}) + "\n")
                 self._cmd_w.flush()
+                secret = self._get_or_create_secret()
                 ack = json.dumps({"type": "connect_ack", "edge_version": EDGE_VERSION,
+                                  "device_secret": secret,
                                   "data": self._load()})
                 self._notify(TX_UUID, ack)
-                log.info("Android connected")
+                log.info("Android connected, sent secret")
                 self._tts_w.write("Phone connected\n")
                 self._tts_w.flush()
 

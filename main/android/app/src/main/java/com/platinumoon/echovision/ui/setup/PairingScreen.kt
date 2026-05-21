@@ -56,6 +56,7 @@ fun PairingScreen(onPaired: () -> Unit) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
     val prefs   = remember { PreferencesManager.getInstance(context) }
+    val connStatus by PiConnectionManager.connectionStatus.collectAsState()
 
     // Generate a fresh secret each time this screen is shown
     val secret  = remember { generateSecret() }
@@ -100,6 +101,45 @@ fun PairingScreen(onPaired: () -> Unit) {
             color = TextSub,
             textAlign = TextAlign.Center
         )
+
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = when {
+                    connStatus.contains("Connected") -> com.platinumoon.echovision.ui.theme.EchoSuccess.copy(alpha = 0.15f)
+                    connStatus.contains("Scanning") || connStatus.contains("Connecting") -> AccentPurple.copy(alpha = 0.15f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                }
+            ),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(
+                            when {
+                                connStatus.contains("Connected") -> com.platinumoon.echovision.ui.theme.EchoSuccess
+                                connStatus.contains("Scanning") || connStatus.contains("Connecting") -> AccentPurple
+                                else -> androidx.compose.ui.graphics.Color.Gray
+                            }
+                        )
+                )
+                Text(
+                    text = "Status: $connStatus",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when {
+                        connStatus.contains("Connected") -> com.platinumoon.echovision.ui.theme.EchoSuccess
+                        connStatus.contains("Scanning") || connStatus.contains("Connecting") -> AccentPurple
+                        else -> TextSub
+                    }
+                )
+            }
+        }
 
         // QR code display
             if (qrBitmap != null) {

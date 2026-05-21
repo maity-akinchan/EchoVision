@@ -82,6 +82,8 @@ class BTManager:
         self._running = True
         # {mac: float} — time of most recent "Connected: yes" event
         self._connect_times: dict[str, float] = {}
+        # {mac: float} — time of most recent "Paired: yes" event
+        self._recently_paired: dict[str, float] = {}
 
     # ── Agent lifecycle ────────────────────────────────────────────────────────
 
@@ -149,25 +151,43 @@ class BTManager:
                 elapsed = time.time() - connected_at if connected_at else 999
                 log.info(f"[BT] Device disconnected: {mac} (was connected {elapsed:.1f}s)")
 
-                if elapsed < 3.0:
+                # If the device recently paired (within 20 seconds), DO NOT remove it!
+                paired_at = self._recently_paired.get(mac, 0)
+                just_paired = (time.time() - paired_at) < 20.0
+
+                if elapsed < 1.5 and not just_paired:
                     # Rapid connect→disconnect = stale bond (Android forgot device)
                     log.warning(
                         f"[BT] Stale bond detected for {mac} "
                         f"(connected only {elapsed:.1f}s). Auto-removing..."
                     )
                     # Short delay so BlueZ finishes the disconnect internally
-                    time.sleep(1.5)
+                    time.sleep(1.0)
                     remove_device(mac)
                     # Re-enable pairing so device can pair fresh without user action
                     btctl("discoverable yes", "pairable yes")
                     log.info(f"[BT] {mac} removed. Pi is ready for fresh pairing!")
+                else:
+                    # Normal disconnection. Ensure adapter remains discoverable & pairable for other devices.
+                    log.info("[BT] Normal disconnect. Ensuring discoverable/pairable is enabled.")
+                    btctl("discoverable yes", "pairable yes")
 
         # Detect authentication failures
-        if "AuthenticationFailed" in line or "Authentication Failed" in line:
+        if "AuthenticationFailed" in line or "Authentication Failed" in line or "Failed to authenticate" in line:
             log.warning(f"[BT] Authentication failure: {line.strip()}")
+            m_auth = re.search(r"Device\s+([0-9A-F:]{17})", line, re.IGNORECASE)
+            if m_auth:
+                mac = m_auth.group(1)
+                log.warning(f"[BT] Auth failed for MAC: {mac}. Scheduling removal of stale bond.")
+                threading.Thread(target=lambda: [time.sleep(1.0), remove_device(mac), btctl("discoverable yes", "pairable yes")], daemon=True).start()
 
         # Detect new successful pairing
-        if re.search(r"Paired:\s+yes", line, re.IGNORECASE):
+        m_pair = re.search(r"Device\s+([0-9A-F:]{17})\s+Paired:\s+yes", line, re.IGNORECASE)
+        if m_pair:
+            mac = m_pair.group(1)
+            self._recently_paired[mac] = time.time()
+            log.info(f"[BT] Pairing successful for device: {mac}")
+        elif re.search(r"Paired:\s+yes", line, re.IGNORECASE):
             log.info(f"[BT] Pairing successful: {line.strip()}")
 
     def _monitor_loop(self):

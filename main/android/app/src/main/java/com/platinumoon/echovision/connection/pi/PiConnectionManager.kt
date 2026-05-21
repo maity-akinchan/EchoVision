@@ -280,6 +280,25 @@ object PiConnectionManager {
                     "connect_ack" -> {
                         _edgeVersion.value = json.optString("edge_version", "–")
                         Log.i(TAG, "Edge version: ${_edgeVersion.value}")
+                        
+                        val piSecret = json.optString("device_secret", "")
+                        if (piSecret.isNotBlank()) {
+                            appContext?.let { ctx ->
+                                scope.launch {
+                                    val prefs = PreferencesManager.getInstance(ctx)
+                                    val currentSecret = prefs.deviceSecret.first()
+                                    if (currentSecret != piSecret) {
+                                        Log.i(TAG, "Syncing device secret from Pi")
+                                        val deviceId = android.provider.Settings.Secure.getString(
+                                            ctx.contentResolver,
+                                            android.provider.Settings.Secure.ANDROID_ID
+                                        ) ?: "android"
+                                        prefs.saveSecret(piSecret, deviceId)
+                                    }
+                                }
+                            }
+                        }
+
                         // BUG 3 FIX: Parse Pi settings from connect_ack and sync to local prefs
                         val settingsData = json.optJSONObject("data")
                         if (settingsData != null) {
