@@ -69,6 +69,12 @@ object PiConnectionManager {
     private val _enginesRunning = MutableStateFlow("unknown")
     val enginesRunning: StateFlow<String> = _enginesRunning
 
+    /** Git pull status: "idle" | "pulling" | "done" | "error" */
+    private val _gitPullStatus = MutableStateFlow("idle")
+    val gitPullStatus: StateFlow<String> = _gitPullStatus
+    private val _gitPullOutput = MutableStateFlow("")
+    val gitPullOutput: StateFlow<String> = _gitPullOutput
+
     // ── Init ──────────────────────────────────────────────────────────────────
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -321,6 +327,13 @@ object PiConnectionManager {
                         _enginesRunning.value = running
                         Log.i(TAG, "Pi engines status: $running")
                     }
+                    "git_pull_status" -> {
+                        val status = json.optString("status", "idle")
+                        val output = json.optString("output", "")
+                        _gitPullStatus.value = status
+                        _gitPullOutput.value = output
+                        Log.i(TAG, "Git pull status: $status — $output")
+                    }
                     "scene_moved" -> {
                         val sceneId = json.optInt("scene_id", -1)
                         val score = json.optDouble("scene_score", 0.0)
@@ -416,6 +429,29 @@ object PiConnectionManager {
         com.platinumoon.echovision.ml.DocumentScannerManager.markEdgeScanRequested()
         sendCommand(JSONObject().put("action", "capture_doc_scan_frame").toString())
         Log.i(TAG, "capture_doc_scan_frame command sent")
+    }
+
+    /**
+     * Request Pi to git pull origin main and restart all services.
+     * Progress is reported via gitPullStatus StateFlow.
+     */
+    fun requestGitPullRestart() {
+        _gitPullStatus.value = "pulling"
+        _gitPullOutput.value = ""
+        sendCommand(JSONObject().put("action", "git_pull_restart").toString())
+        Log.i(TAG, "git_pull_restart command sent")
+    }
+
+    /**
+     * Reset P2P / WiFi-Direct state without full shutdown.
+     * Fixes stale TCP sockets that require app force-stop.
+     */
+    fun resetP2p() {
+        Log.i(TAG, "Resetting P2P manager")
+        p2pManager?.shutdown()
+        appContext?.let {
+            p2pManager = P2pManager(it)
+        }
     }
 
     /** Post detections from Android-side inference into the logs flow (same format as Pi). */

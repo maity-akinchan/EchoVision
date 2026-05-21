@@ -134,20 +134,25 @@ class FaceRecognitionEngine(
     }
 
     private fun loadRegisteredFaces() {
-        prefs.all.forEach { (name, value) ->
+        val all = prefs.all
+        Log.i(TAG, "Loading registered faces from SharedPreferences: ${all.size} entries")
+        all.forEach { (name, value) ->
             if (value is String) {
                 try {
                     val samples = value.split(";").mapNotNull { sample ->
                         try {
-                            sample.split(",").map { it.toFloat() }.toFloatArray()
+                            val parts = sample.split(",").map { it.toFloat() }.toFloatArray()
+                            if (parts.size == 512) parts else null
                         } catch (_: Exception) { null }
                     }
                     if (samples.isNotEmpty()) {
                         registeredFaces[name] = samples
+                        Log.i(TAG, "Loaded face: $name (${samples.size} sample(s))")
                     }
                 } catch (_: Exception) {}
             }
         }
+        Log.i(TAG, "Total registered faces loaded: ${registeredFaces.size}")
     }
 
     fun registerLastFace(name: String): Boolean {
@@ -155,13 +160,16 @@ class FaceRecognitionEngine(
         val existing = registeredFaces[name] ?: emptyList()
         val updated = (existing + emb).takeLast(3)
         registeredFaces[name] = updated
-        prefs.edit().putString(name, updated.joinToString(";") { it.joinToString(",") }).apply()
-        return true
+        // Use commit() for synchronous write to guarantee persistence across process death
+        val saved = prefs.edit().putString(name, updated.joinToString(";") { it.joinToString(",") }).commit()
+        Log.i(TAG, "Registered face '$name' (${updated.size} samples) — persisted=$saved")
+        return saved
     }
 
     fun deleteRegisteredFace(name: String) {
         registeredFaces.remove(name)
-        prefs.edit().remove(name).apply()
+        prefs.edit().remove(name).commit()
+        Log.i(TAG, "Deleted face: $name")
     }
 
     fun listRegisteredFaces(): List<String> = registeredFaces.keys.toList()

@@ -235,6 +235,50 @@ class BLEServer:
                     except Exception as exc:
                         log.warning(f"Could not write inference_stop.signal: {exc}")
 
+                elif action == "git_pull_restart":
+                    # Pull latest code from repo and restart all services
+                    log.info("git_pull_restart received — executing git pull")
+                    self._notify(TX_UUID, json.dumps({"type": "git_pull_status", "status": "pulling"}))
+                    try:
+                        # Determine repo root (edge/ is two levels up from this Python file)
+                        base = os.path.dirname(os.path.abspath(__file__))
+                        repo_root = os.path.abspath(os.path.join(base, "../../.."))
+                        result = subprocess.run(
+                            ["git", "pull", "origin", "main"],
+                            cwd=repo_root,
+                            capture_output=True, text=True, timeout=60
+                        )
+                        output = result.stdout.strip() or result.stderr.strip()
+                        log.info(f"git pull output: {output}")
+                        self._notify(TX_UUID, json.dumps({
+                            "type": "git_pull_status",
+                            "status": "done" if result.returncode == 0 else "error",
+                            "output": output[:200]
+                        }))
+                        if result.returncode == 0:
+                            # Signal bootstrap.sh to restart all services
+                            log.info("git pull succeeded — signalling restart")
+                            with open("/tmp/echovision/git_restart.signal", "w") as f:
+                                f.write(str(int(time.time())))
+                    except subprocess.TimeoutExpired:
+                        log.error("git pull timed out after 60s")
+                        self._notify(TX_UUID, json.dumps({
+                            "type": "git_pull_status", "status": "error",
+                            "output": "Timed out after 60s"
+                        }))
+                    except Exception as exc:
+                        log.error(f"git_pull_restart error: {exc}")
+                        self._notify(TX_UUID, json.dumps({
+                            "type": "git_pull_status", "status": "error",
+                            "output": str(exc)[:200]
+                        }))
+
+                elif action == "capture_doc_scan_frame":
+                    # Document scan frame request from Android → forward to inference
+                    log.info("Document scan frame capture requested")
+                    self._cmd_w.write(json.dumps({"action": "capture_doc_scan_frame"}) + "\n")
+                    self._cmd_w.flush()
+
         except UnicodeDecodeError as e:
             log.warning(f"RX unicode decode error: {e}")
             self._notify(TX_UUID, json.dumps({"type": "error", "msg": "Invalid encoding"}))
@@ -284,7 +328,7 @@ class BLEServer:
                                     self._notify(TRIGGER_UUID, "3")
                                     asyncio.run_coroutine_threadsafe(
                                         self._reset_trigger(), self._loop)
-                                else:
+                                elif msg_type == \"doc_scan_ready\":\r\n                                    # Trigger '4' for document scan frame\r\n                                    self._notify(TRIGGER_UUID, \"4\")\r\n                                    asyncio.run_coroutine_threadsafe(\r\n                                        self._reset_trigger(), self._loop)\r\n                                else:
                                     self._notify(TX_UUID, json.dumps(msg))
                         except json.JSONDecodeError as e:
                             log.debug(f"Detection parse JSON error: {e}")

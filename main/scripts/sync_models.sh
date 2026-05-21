@@ -30,7 +30,7 @@ ANDROID_MODELS=(
     mobilenet_v3_large.tflite
     rf_detr.tflite
     facenet.tflite
-    gpt2_64-8bits.tflite
+    gpt2_64-8bits.tflite\r\n    yolov8n_float32.tflite
 )
 ANDROID_LABELS=(
     yolox_labels.txt

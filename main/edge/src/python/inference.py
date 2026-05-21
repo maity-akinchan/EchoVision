@@ -265,6 +265,8 @@ class InferenceEngine:
                         self.android_connected = cmd.get("connected", False)
                     elif action == "capture_ocr_frame":
                         self._capture_ocr_frame()
+                    elif action == "capture_doc_scan_frame":
+                        self._capture_doc_scan_frame()
                 except Exception:
                     pass
         except Exception:
@@ -272,12 +274,14 @@ class InferenceEngine:
 
     # ── OCR frame capture (on-demand, sent to Android for ML Kit processing) ──
     def _capture_ocr_frame(self):
-        """Capture a high-res frame and save for P2P transfer to Android."""
+        """Capture a high-res frame and save for P2P transfer to Android.
+        Uses the threaded frame buffer to avoid race conditions with cap.read().
+        """
         try:
-            ret, frame = self.cap.read()
-            if not ret:
-                log.warning("OCR capture failed: no frame")
+            if not self._frame_buffer:
+                log.warning("OCR capture failed: no frame in buffer")
                 return
+            _, frame = self._frame_buffer[0]
             ocr_dir = "/tmp/echovision"
             os.makedirs(ocr_dir, exist_ok=True)
             path = os.path.join(ocr_dir, "ocr_frame.jpg")
@@ -294,6 +298,30 @@ class InferenceEngine:
                 log.warning(f"ocr_ready notify failed: {e}")
         except Exception as e:
             log.error(f"OCR capture error: {e}")
+
+    def _capture_doc_scan_frame(self):
+        """Capture a high-quality frame for document scanning.
+        Similar to OCR but uses trigger '4' (doc_scan_ready) and higher JPEG quality.
+        """
+        try:
+            if not self._frame_buffer:
+                log.warning("Doc scan capture failed: no frame in buffer")
+                return
+            _, frame = self._frame_buffer[0]
+            doc_dir = "/tmp/echovision"
+            os.makedirs(doc_dir, exist_ok=True)
+            path = os.path.join(doc_dir, "doc_scan_frame.jpg")
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            with open("/tmp/.ev_crop_path", "w") as f:
+                f.write(path)
+            log.info(f"Doc scan frame saved: {path}")
+            try:
+                self._det_w.write(json.dumps({"type": "doc_scan_ready"}) + "\n")
+                self._det_w.flush()
+            except Exception as e:
+                log.warning(f"doc_scan_ready notify failed: {e}")
+        except Exception as e:
+            log.error(f"Doc scan capture error: {e}")
 
     def _auto_ocr_capture(self, frame):
         """Auto-OCR: save frame and signal Android with trigger '3' for automatic text detection.

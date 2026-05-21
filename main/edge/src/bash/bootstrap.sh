@@ -230,7 +230,7 @@ log "Send 'start_engines' from Android (Settings) or SSH: touch /tmp/echovision/
             exit 42
         fi
 
-        sleep 2
+        sleep 2\r\n\r\n        if [ -f \"/tmp/echovision/git_restart.signal\" ]; then\r\n            log \"Git restart signal detected — restarting all services\"\r\n            rm -f \"/tmp/echovision/git_restart.signal\"\r\n            kill \"$SPEAK_PID\" \"$BT_PID\" \"$BLE_PID\" 2>/dev/null || true\r\n            stop_inference_stack\r\n            sleep 2\r\n            exec \"$0\" \"$@\"\r\n        fi
     done
 ) &
 MONITOR_PID=$!

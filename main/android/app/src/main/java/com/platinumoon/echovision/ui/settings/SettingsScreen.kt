@@ -46,6 +46,19 @@ private val MODEL_OPTIONS = listOf(
     ModelOption("rf_detr", "RF-DETR (Accurate, Android only)", requiresAndroid = true),
 )
 
+private data class InferenceModeOption(
+    val id: String,
+    val displayName: String,
+    val description: String
+)
+
+private val INFERENCE_MODES = listOf(
+    InferenceModeOption("edge", "Complete Edge", "Pi does all inference. Lowest latency."),
+    InferenceModeOption("mixed_smart", "Mixed (Smart)", "Pi detects + RE auto-tunes face params."),
+    InferenceModeOption("mixed_fixed", "Mixed (Fixed)", "Pi detects + fixed face thresholds."),
+    InferenceModeOption("android", "Complete Android", "On-device YOLO + face. No Pi needed."),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
@@ -79,11 +92,14 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
 
     // Standalone mode (from Pi connection)
     val standaloneMode    by PiConnectionManager.standaloneMode.collectAsState()
+    // Inference mode
+    val inferenceMode     by prefs.inferenceMode.collectAsState(initial = "mixed_smart")
 
     // ── Local UI state ─────────────────────────────────────────────────────
     var showForgetDlg   by remember { mutableStateOf(false) }
     var langExpanded    by remember { mutableStateOf(false) }
     var modelExpanded   by remember { mutableStateOf(false) }
+    var modeExpanded    by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 20.dp).verticalScroll(rememberScrollState()),
@@ -133,7 +149,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             )
         }
 
-        // BUG 3 FIX: Volume slider loads from DataStore and persists on change
+        // ── Inference Mode ─────────────────────────────────────────────────\r\n        ExposedDropdownMenuBox(\r\n            expanded = modeExpanded,\r\n            onExpandedChange = { modeExpanded = it },\r\n            modifier = Modifier.semantics { contentDescription = \"Inference mode selector\" }\r\n        ) {\r\n            OutlinedTextField(\r\n                value = INFERENCE_MODES.firstOrNull { it.id == inferenceMode }?.displayName ?: \"Mixed (Smart)\",\r\n                onValueChange = {},\r\n                readOnly = true,\r\n                label = { Text(\"Inference Mode\") },\r\n                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modeExpanded) },\r\n                modifier = Modifier.menuAnchor().fillMaxWidth(),\r\n                shape = RoundedCornerShape(14.dp)\r\n            )\r\n            ExposedDropdownMenu(expanded = modeExpanded, onDismissRequest = { modeExpanded = false }) {\r\n                INFERENCE_MODES.forEach { mode ->\r\n                    DropdownMenuItem(\r\n                        text = {\r\n                            Column {\r\n                                Text(mode.displayName, fontWeight = FontWeight.Medium)\r\n                                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = EchoTextMuted)\r\n                            }\r\n                        },\r\n                        onClick = {\r\n                            scope.launch { prefs.set(PreferenceKeys.INFERENCE_MODE, mode.id) }\r\n                            modeExpanded = false\r\n                            when (mode.id) {\r\n                                \"edge\" -> {\r\n                                    PiConnectionManager.sendCommand(\"\"\"{\"action\":\"update_settings\",\"data\":{\"inference_running\":true}}\"\"\")\r\n                                    PiConnectionManager.setReinforcementEngineEnabled(false)\r\n                                }\r\n                                \"mixed_smart\" -> {\r\n                                    PiConnectionManager.sendCommand(\"\"\"{\"action\":\"update_settings\",\"data\":{\"inference_running\":true}}\"\"\")\r\n                                    PiConnectionManager.setReinforcementEngineEnabled(true)\r\n                                }\r\n                                \"mixed_fixed\" -> {\r\n                                    PiConnectionManager.sendCommand(\"\"\"{\"action\":\"update_settings\",\"data\":{\"inference_running\":true}}\"\"\")\r\n                                    PiConnectionManager.setReinforcementEngineEnabled(false)\r\n                                }\r\n                                \"android\" -> {\r\n                                    PiConnectionManager.sendCommand(\"\"\"{\"action\":\"update_settings\",\"data\":{\"inference_running\":false}}\"\"\")\r\n                                    PiConnectionManager.setReinforcementEngineEnabled(false)\r\n                                }\r\n                            }\r\n                        },\r\n                        leadingIcon = {\r\n                            if (mode.id == inferenceMode) {\r\n                                Icon(Icons.Filled.Check, contentDescription = null, tint = EchoPrimary)\r\n                            }\r\n                        }\r\n                    )\r\n                }\r\n            }\r\n        }\r\n\r\n        // BUG 3 FIX: Volume slider loads from DataStore and persists on change
         SettingSlider("Pi Audio Volume", "${volumePref}%", volumePref.toFloat(), 0f..100f,
             onFinished = {
                 val vol = it.toInt()
@@ -150,7 +166,7 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
             }
         )
 
-        HorizontalDivider()
+        HorizontalDivider()\r\n\r\n        // ── Remote Management ──────────────────────────────────────────────\r\n        SectionLabel(\"Remote Management\")\r\n\r\n        val gitPullStatus by PiConnectionManager.gitPullStatus.collectAsState()\r\n        val gitPullOutput by PiConnectionManager.gitPullOutput.collectAsState()\r\n        val connectionStatus by PiConnectionManager.connectionStatus.collectAsState()\r\n\r\n        OutlinedButton(\r\n            onClick = { PiConnectionManager.requestGitPullRestart() },\r\n            enabled = connectionStatus == \"Connected\" && gitPullStatus != \"pulling\",\r\n            modifier = Modifier.fillMaxWidth().height(48.dp)\r\n                .semantics { contentDescription = \"Pull latest code from git and restart Pi services\" },\r\n            shape = RoundedCornerShape(14.dp),\r\n            colors = ButtonDefaults.outlinedButtonColors(contentColor = EchoSecondary)\r\n        ) {\r\n            if (gitPullStatus == \"pulling\") {\r\n                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = EchoSecondary)\r\n                Spacer(Modifier.width(8.dp))\r\n                Text(\"Pulling latest code\\u2026\", style = MaterialTheme.typography.labelLarge)\r\n            } else {\r\n                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))\r\n                Spacer(Modifier.width(8.dp))\r\n                Text(\"Git Pull & Restart Services\", style = MaterialTheme.typography.labelLarge)\r\n            }\r\n        }\r\n        if (gitPullOutput.isNotBlank()) {\r\n            val statusColor = if (gitPullStatus == \"done\") EchoSuccess else if (gitPullStatus == \"error\") EchoError else EchoTextSecondary\r\n            Text(gitPullOutput, style = MaterialTheme.typography.bodySmall, color = statusColor, maxLines = 3)\r\n        }\r\n\r\n        OutlinedButton(\r\n            onClick = { PiConnectionManager.resetP2p() },\r\n            modifier = Modifier.fillMaxWidth().height(48.dp)\r\n                .semantics { contentDescription = \"Reset WiFi-Direct P2P connections\" },\r\n            shape = RoundedCornerShape(14.dp),\r\n            colors = ButtonDefaults.outlinedButtonColors(contentColor = EchoTertiary)\r\n        ) {\r\n            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))\r\n            Spacer(Modifier.width(8.dp))\r\n            Text(\"Reset WiFi-Direct / P2P\", style = MaterialTheme.typography.labelLarge)\r\n        }\r\n\r\n        HorizontalDivider()
 
         // ── Feature 1: Inference Model ────────────────────────────────────
         SectionLabel("Inference Model")

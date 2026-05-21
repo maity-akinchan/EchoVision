@@ -69,12 +69,48 @@ download "gpt2_64-8bits.tflite" \
     "https://github.com/platinumoon/echovision-models/releases/download/v1.0.0/gpt2_64-8bits.tflite" \
     "$MODELS_DIR/gpt2_64-8bits.tflite"
 
+# ── YOLOv8n (COCO 80-class, float32, ~6MB — Android standalone inference) ────
+download "yolov8n_float32.tflite" \
+    "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n_float32.tflite" \
+    "$MODELS_DIR/yolov8n_float32.tflite"
+
 # To add SHA256 verification, run the download once, then:
 #   sha256sum main/models/*.tflite
 # and pass the hashes as the 4th argument to download().
 
 echo ""
-echo "=== All models in $MODELS_DIR ==="
+echo "=== Model inventory ==="
+MISSING=0
+REQUIRED_MODELS=(
+    "yolox.tflite:Edge+Android:Object detection (COCO 80-class)"
+    "mobilenet_v3_large.tflite:Edge+Android:Image classification (1000-class)"
+    "rf_detr.tflite:Edge+Android:Accurate detection (COCO 80-class)"
+    "facenet.tflite:Android:Face recognition (512-d embeddings)"
+    "gpt2_64-8bits.tflite:Android:On-device LLM (scene description)"
+    "yolov8n_float32.tflite:Android:Standalone YOLO inference"
+)
+
+for entry in "${REQUIRED_MODELS[@]}"; do
+    IFS=':' read -r filename platform desc <<< "$entry"
+    if [ -f "$MODELS_DIR/$filename" ]; then
+        size=$(du -sh "$MODELS_DIR/$filename" | cut -f1)
+        echo "  [✓] $filename ($size) — $platform — $desc"
+    else
+        echo "  [✗] $filename — MISSING — $platform — $desc"
+        MISSING=$((MISSING + 1))
+    fi
+done
+
+echo ""
+if [ "$MISSING" -gt 0 ]; then
+    echo "⚠  $MISSING model(s) missing. Check download URLs or add manually to: $MODELS_DIR/"
+    echo "   If using a private model repo, download models from the release page."
+else
+    echo "✓ All models present."
+fi
+
+echo ""
 echo "Next steps:"
 echo "  ./sync_models.sh android     # copy to Android assets before building"
 echo "  ./sync_models.sh edge        # push edge models to Pi over SSH"
+echo "  ./sync_models.sh all         # both android + edge"

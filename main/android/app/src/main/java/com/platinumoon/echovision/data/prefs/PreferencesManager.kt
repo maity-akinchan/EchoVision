@@ -44,6 +44,8 @@ object PreferenceKeys {
     val ANNOUNCEMENT_VERBOSITY = stringPreferencesKey("announcement_verbosity")
     /** Auto-OCR scanned document pages. */
     val DOC_SCANNER_AUTO_OCR = booleanPreferencesKey("doc_scanner_auto_ocr")
+    /** Inference mode: "edge" | "mixed_smart" | "mixed_fixed" | "android" */
+    val INFERENCE_MODE = stringPreferencesKey("inference_mode")
 }
 
 class PreferencesManager(private val context: Context) {
@@ -101,6 +103,8 @@ class PreferencesManager(private val context: Context) {
     val ocrScript: Flow<String> = observe(PreferenceKeys.OCR_SCRIPT, "latin")
     val announcementVerbosity: Flow<String> = observe(PreferenceKeys.ANNOUNCEMENT_VERBOSITY, "normal")
     val docScannerAutoOcr: Flow<Boolean> = observe(PreferenceKeys.DOC_SCANNER_AUTO_OCR, true)
+    /** Inference mode: "edge" | "mixed_smart" | "mixed_fixed" | "android" */
+    val inferenceMode: Flow<String> = observe(PreferenceKeys.INFERENCE_MODE, "mixed_smart")
 
     // Secure Preferences Observers
     val deviceSecret: Flow<String> = callbackFlow {
