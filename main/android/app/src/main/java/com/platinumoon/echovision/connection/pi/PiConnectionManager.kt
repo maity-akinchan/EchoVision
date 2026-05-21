@@ -98,6 +98,8 @@ object PiConnectionManager {
 
         // Initialize ML Kit Pipeline (OCR, Document Scanner, future processors)
         OcrProcessor.init(context)
+        // Initialize EnvironmentContextRepository (Room DB load)
+        com.platinumoon.echovision.data.EnvironmentContextRepository.init(context)
         OcrProcessor.onTextDetected = { text -> sendTtsCommand(text) }
         com.platinumoon.echovision.ml.MLKitPipeline.registerProcessor(OcrProcessor)
         com.platinumoon.echovision.ml.MLKitPipeline.enableProcessor("ocr")
@@ -311,6 +313,21 @@ object PiConnectionManager {
                             val dets = json.optJSONArray("detections")
                             if (dets != null && dets.length() > 0) {
                                 val detsJson = dets.toString()
+                                
+                                // Store detection events in EnvironmentContextRepository for recent voice query context
+                                val list = mutableListOf<Map<String, Any>>()
+                                for (i in 0 until dets.length()) {
+                                    val obj = dets.getJSONObject(i)
+                                    val map = mutableMapOf<String, Any>()
+                                    val keys = obj.keys()
+                                    while (keys.hasNext()) {
+                                        val key = keys.next()
+                                        map[key] = obj.get(key)
+                                    }
+                                    list.add(map)
+                                }
+                                com.platinumoon.echovision.data.EnvironmentContextRepository.addDetectionEvent(list)
+
                                 com.platinumoon.echovision.ml.LocalLlmProcessor.processDetections(
                                     detsJson,
                                     faceEngine?.listRegisteredFaces() ?: emptyList()

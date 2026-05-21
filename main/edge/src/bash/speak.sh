@@ -4,7 +4,7 @@
 # Volume is read from settings.json each time before speaking.
 #
 # Usage: bash speak.sh <tts_pipe_path>
-# The pipe is created by main.lua before this script starts.
+# The pipe is created by bootstrap.sh before this script starts.
 
 set -euo pipefail
 

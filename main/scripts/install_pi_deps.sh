@@ -8,7 +8,7 @@
 #
 # Services are WRITTEN but NOT ENABLED.
 # Enable manually after confirming headless WiFi is stable:
-#   sudo systemctl enable echovision echovision-p2p echovision-pairing
+#   sudo systemctl enable echovision echovision-pairing
 
 set -euo pipefail
 
@@ -261,7 +261,7 @@ hdr "6/6  systemd Services (written, NOT enabled)"
 # DietPi headless: enabling services before confirming WiFi works can
 # block the network from starting at boot, making the device unreachable.
 # After testing, enable with:
-#   sudo systemctl enable echovision echovision-p2p echovision-pairing
+#   sudo systemctl enable echovision echovision-pairing
 
 VENV_PY="$VENV_DIR/bin/python3"
 BOOT_SH="$SRC_DIR/bash/bootstrap.sh"
@@ -300,22 +300,6 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target"
 
-write_unit "echovision-p2p.service" "[Unit]
-Description=EchoVision P2P Bridge
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=$USER
-ExecStart=$VENV_PY $SRC_DIR/python/p2p_bridge.py
-Restart=on-failure
-RestartSec=5
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target"
 
 write_unit "echovision-pairing.service" "[Unit]
 Description=EchoVision QR Pairing (one-shot)
@@ -334,8 +318,16 @@ WantedBy=multi-user.target"
 
 $RELOAD && sudo systemctl daemon-reload && ok "systemd reloaded"
 
-# Guard: disable any service accidentally enabled by older script versions
-for svc in echovision echovision-p2p echovision-pairing echovision-bt-agent; do
+# Guard: disable and clean up any service accidentally enabled/created by older script versions
+if [ -f "/etc/systemd/system/echovision-p2p.service" ]; then
+    act "Cleaning up obsolete echovision-p2p.service"
+    sudo systemctl stop echovision-p2p 2>/dev/null || true
+    sudo systemctl disable echovision-p2p 2>/dev/null || true
+    sudo rm -f "/etc/systemd/system/echovision-p2p.service"
+    RELOAD=true
+fi
+
+for svc in echovision echovision-pairing echovision-bt-agent; do
     if systemctl is-enabled --quiet "$svc" 2>/dev/null; then
         warn "$svc was enabled — disabling (enable manually after testing)"
         sudo systemctl disable "$svc" 2>/dev/null || true
@@ -365,7 +357,7 @@ echo "║   sudo systemctl start bluetooth                               ║"
 echo "║   bash $SRC_DIR/bash/bootstrap.sh          ║"
 echo "╠══════════════════════════════════════════════════════════════════╣"
 echo "║ Enable at boot AFTER confirming headless WiFi works:           ║"
-echo "║   sudo systemctl enable echovision echovision-p2p              ║"
+echo "║   sudo systemctl enable echovision                             ║"
 echo "╠══════════════════════════════════════════════════════════════════╣"
 echo "║ First-time pairing (via SSH):                                  ║"
 echo "║   $VENV_PY $SRC_DIR/python/qr_pairing.py   ║"

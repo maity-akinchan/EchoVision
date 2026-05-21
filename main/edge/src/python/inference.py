@@ -666,7 +666,7 @@ class InferenceEngine:
         internally and cap.set() corrupts its buffer layout, causing
         'Bad new number of rows in reshape' on the next cap.read().
         Resolution is controlled via LIBCAMERA_WIDTH/HEIGHT env vars
-        (set by main.lua) or defaults to the sensor's preferred mode."""
+        (set by environment or bootstrap.sh) or defaults to the sensor's preferred mode."""
         cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
         if not cap.isOpened():
             log.warning("Camera open failed, retrying with default backend…")
