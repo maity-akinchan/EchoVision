@@ -22,7 +22,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODELS_DIR="$SCRIPT_DIR/../models"
 ASSETS_DIR="$SCRIPT_DIR/../android/app/src/main/assets"
-EDGE_MODELS_PATH="/home/dietpi/EchoVision/models"  # destination on DietPi
+EDGE_MODELS_PATH="/home/dietpi/EchoVision/main/edge/models"  # destination on DietPi
 
 # Models needed on Android (assets)
 ANDROID_MODELS=(
@@ -118,7 +118,7 @@ sync_edge_scp() {
             continue
         fi
         echo "  Pushing $f…"
-        scp -q "$src" "dietpi@$host:$EDGE_MODELS_PATH/$f"
+        scp -O "$src" "dietpi@$host:$EDGE_MODELS_PATH/$f"
         echo "  [OK]   $f"
     done
     echo "Edge models synced to $host:$EDGE_MODELS_PATH"
