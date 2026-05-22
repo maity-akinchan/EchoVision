@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.*
+import kotlinx.coroutines.*
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ui.logs.LogsScreen
 import com.platinumoon.echovision.ui.settings.SettingsScreen
@@ -133,7 +134,8 @@ fun MainApp() {
                         scope.launch {
                             while (true) {
                                 val hasGraph = try {
-                                    navController.graph != null
+                                    navController.graph
+                                    true
                                 } catch (e: Exception) {
                                     false
                                 }

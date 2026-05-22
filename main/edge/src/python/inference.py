@@ -118,8 +118,8 @@ class InferenceEngine:
             try:
                 ret, frame = self.cap.read()
                 if ret and frame is not None and frame.size > 0:
-                    # Rotate 90° counter-clockwise (left) to correct physical camera mounting
-                    frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                    # Rotate 90° clockwise (right) to correct physical camera mounting
+                    frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
                     self._frame_buffer.append((time.time(), frame))
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:

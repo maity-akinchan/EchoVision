@@ -292,15 +292,20 @@ class UnifiedFrameProcessor(
                 EnvironmentContextRepository.addGeminiEvent(ttsText)
             } else if (ttsText == null) {
                 // Gemini unavailable or rate-limited — use rule-based fallback
-                val fallback = GeminiProcessor.generateRuleBasedTTS(
-                    piDetections ?: "[]",
-                    faces,
-                    ocrTexts
-                )
-                if (fallback != null && fallback != lastTtsText) {
-                    lastTtsText = fallback
-                    lastTtsTime = System.currentTimeMillis()
-                    onTtsOutput(fallback)
+                val now = System.currentTimeMillis()
+                val isHighPriority = mode == GeminiProcessor.TTSMode.HIGH_PRIORITY
+                val minInterval = if (isHighPriority) 1500L else 5000L
+                if (now - lastTtsTime > minInterval) {
+                    val fallback = GeminiProcessor.generateRuleBasedTTS(
+                        piDetections ?: "[]",
+                        faces,
+                        ocrTexts
+                    )
+                    if (fallback != null && fallback != lastTtsText) {
+                        lastTtsText = fallback
+                        lastTtsTime = now
+                        onTtsOutput(fallback)
+                    }
                 }
             }
         } catch (e: Exception) {
