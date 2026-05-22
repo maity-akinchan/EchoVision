@@ -129,19 +129,20 @@ fun MainApp() {
                 composable("Faces")     { FacesScreen() }
                 composable("Documents") { DocumentsScreen() }
                 composable("Pairing")  {
+                    val scope = rememberCoroutineScope()
                     PairingScreen(onPaired = {
-                        // The actual navigation will be handled by the LaunchedEffect below
-                        // observing the pairedDeviceId.
+                        scope.launch {
+                            // Wait until NavController has initialized its first destination.
+                            // currentDestination is non-null once the graph is active — unlike
+                            // navController.graph which throws before the graph is set.
+                            while (navController.currentDestination == null) {
+                                delay(30)
+                            }
+                            navController.navigate("Status") {
+                                popUpTo("Pairing") { inclusive = true }
+                            }
+                        }
                     })
-                }
-            }
-        }
-        
-        // Safely navigate once the device is paired and the graph is fully attached
-        LaunchedEffect(pairedDeviceId) {
-            if (!pairedDeviceId.isNullOrEmpty() && currentRoute == "Pairing") {
-                navController.navigate("Status") {
-                    popUpTo("Pairing") { inclusive = true }
                 }
             }
         }
