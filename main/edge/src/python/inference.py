@@ -625,7 +625,7 @@ class InferenceEngine:
 
         # Send detections to BLE server regardless of connection state
         try:
-            self._det_w.write(json.dumps({"type": "environment", "detections": dets}) + "\n")
+            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": True}) + "\n")
             self._det_w.flush()
         except Exception as e:
             log.warning(f"det pipe write: {e}")
@@ -635,6 +635,8 @@ class InferenceEngine:
             persons = [d for d in dets if d["label"] == "person" and "box" in d]
             if persons:
                 self._save_person_crop(frame, persons[0])
+            # V2: Save full frame for Android's unified pipeline
+            self._save_full_frame(frame)
 
         # Object-detection speech is owned by the edge device. Android may add
         # face-recognition speech later, but it should not be required for basic
@@ -692,6 +694,19 @@ class InferenceEngine:
             log.debug(f"Person crop saved ({x2-x1}×{y2-y1}px) → {path}")
         except Exception as e:
             log.debug(f"Crop save error: {e}")
+
+    def _save_full_frame(self, frame: np.ndarray) -> None:
+        """Save the full inference frame for Android's unified pipeline.
+        Android uses this for simultaneous face recognition + OCR + scene understanding."""
+        try:
+            os.makedirs("/tmp/echovision", exist_ok=True)
+            path = "/tmp/echovision/full_frame.jpg"
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            # Write to a separate path file so p2p_bridge knows it's a full frame
+            with open("/tmp/.ev_full_frame_path", "w") as f:
+                f.write(path)
+        except Exception as e:
+            log.debug(f"Full frame save error: {e}")
 
     def _tts(self, text):
         try:

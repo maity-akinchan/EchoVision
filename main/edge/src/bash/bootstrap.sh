@@ -189,9 +189,7 @@ bash "$BASH_DIR/speak.sh" /tmp/echovision/tts.pipe &
 SPEAK_PID=$!
 log "  Started speak.sh (PID: $SPEAK_PID)"
 
-if [ ! -f "$CONFIG_DIR/device_secret.hex" ]; then
-    echo "No device paired. Please run QR pairing." > /tmp/echovision/tts.pipe
-fi
+
 
 $VENV_PY "$PY_DIR/bt_manager.py" &
 BT_PID=$!

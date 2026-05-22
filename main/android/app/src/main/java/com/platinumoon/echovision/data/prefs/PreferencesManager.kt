@@ -106,26 +106,14 @@ class PreferencesManager(private val context: Context) {
     /** Inference mode: "edge" | "mixed_smart" | "mixed_fixed" | "android" */
     val inferenceMode: Flow<String> = observe(PreferenceKeys.INFERENCE_MODE, "mixed_smart")
 
-    // Secure Preferences Observers
-    val deviceSecret: Flow<String> = callbackFlow {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-            if (key == "device_secret") trySend(prefs.getString("device_secret", "") ?: "")
-        }
-        securePrefs.registerOnSharedPreferenceChangeListener(listener)
-        trySend(securePrefs.getString("device_secret", "") ?: "")
-        awaitClose { securePrefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    suspend fun saveSecret(secret: String, deviceId: String) {
+    suspend fun saveDeviceId(deviceId: String) {
         securePrefs.edit()
-            .putString("device_secret", secret)
             .putString("device_id", deviceId)
             .apply()
         ds.edit {
             it[PreferenceKeys.PAIRED_DEVICE_ID] = deviceId
         }
     }
-
     // ── Gemini API key (encrypted) ───────────────────────────────────────────
     /** Store the Gemini API key in EncryptedSharedPreferences. */
     fun saveGeminiApiKey(key: String) {
@@ -140,7 +128,6 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun forgetDevice() {
         securePrefs.edit()
-            .remove("device_secret")
             .remove("device_id")
             .apply()
         ds.edit {

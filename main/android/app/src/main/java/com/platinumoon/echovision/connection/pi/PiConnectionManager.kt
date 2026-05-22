@@ -12,8 +12,10 @@ import com.juul.kable.*
 import com.platinumoon.echovision.MainActivity
 import com.platinumoon.echovision.data.db.EchoVisionDatabase
 import com.platinumoon.echovision.data.db.ErrorLog
+import com.platinumoon.echovision.data.FaceRepository
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ml.FaceRecognitionEngine
+import com.platinumoon.echovision.ml.UnifiedFrameProcessor
 import com.platinumoon.echovision.ml.OcrProcessor
 import com.platinumoon.echovision.p2p.P2pManager
 import kotlinx.coroutines.*
@@ -27,6 +29,7 @@ private const val TAG = "PiConnectionManager"
 private const val HEARTBEAT_TIMEOUT_MS = 12_000L
 private const val RECONNECT_DELAYS_MS  = 3_000L
 private const val DETECTION_SPEECH_INTERVAL_MS = 5_000L
+private const val MIN_SCAN_INTERVAL_MS = 3_000L // Cool-down window to protect the OS BLE stack
 
 object PiConnectionManager {
 
@@ -42,8 +45,11 @@ object PiConnectionManager {
     private var p2pManager: P2pManager? = null
     var faceEngine: FaceRecognitionEngine? = null
     private var reinforcementEngine: com.platinumoon.echovision.ml.ReinforcementEngine? = null
+    private var unifiedProcessor: UnifiedFrameProcessor? = null
+    private var faceRepository: FaceRepository? = null
     private var lastDetectionSpeechMs = 0L
     private var lastDetectionSpeech = ""
+    private var lastScanTime = 0L
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
@@ -106,6 +112,23 @@ object PiConnectionManager {
         com.platinumoon.echovision.ml.MLKitPipeline.registerProcessor(OcrProcessor)
         com.platinumoon.echovision.ml.MLKitPipeline.enableProcessor("ocr")
 
+        // Initialize FaceRepository (Room DB) and migrate from SharedPreferences
+        val repo = FaceRepository(context.applicationContext)
+        faceRepository = repo
+        faceEngine?.faceRepository = repo
+        scope.launch {
+            repo.loadCache()
+            repo.migrateFromPrefsIfNeeded()
+        }
+
+        // Initialize UnifiedFrameProcessor (V2 pipeline)
+        unifiedProcessor = UnifiedFrameProcessor(
+            context = context.applicationContext,
+            faceEngine = faceEngine,
+            faceRepository = repo,
+            onTtsOutput = { text -> sendTtsCommand(text) }
+        )
+
         // Load saved documents
         com.platinumoon.echovision.ml.DocumentScannerManager.loadDocuments(context)
         com.platinumoon.echovision.ml.DocumentScannerManager.onScanComplete = { text -> sendTtsCommand(text) }
@@ -140,7 +163,7 @@ object PiConnectionManager {
         scope.launch {
             connectionMutex.withLock {
                 connectionJob?.cancelAndJoin()
-                
+
                 // Disconnect old peripheral cleanly if exists
                 try {
                     peripheral?.disconnect()
@@ -153,13 +176,25 @@ object PiConnectionManager {
                     var attempt = 0
                     var delay = RECONNECT_DELAYS_MS
                     var peri: Peripheral? = null
+
+                    // FIXED: Instantiated single scanner outside loop to prevent context/slot leak (status=6)
+                    val bleScanner = Scanner { filters = listOf(Filter.Service(serviceUuid)) }
+
                     try {
                         while (isActive) {
                             attempt++
                             _connectionStatus.value = if (attempt == 1) "Scanning…" else "Reconnecting… (#$attempt)"
+
+                            // FIXED: Enforce minimum delay between scan attempts to avoid OS throttling
+                            val timeSinceLastScan = System.currentTimeMillis() - lastScanTime
+                            if (timeSinceLastScan < MIN_SCAN_INTERVAL_MS) {
+                                delay(MIN_SCAN_INTERVAL_MS - timeSinceLastScan)
+                            }
+                            lastScanTime = System.currentTimeMillis()
+
                             try {
-                                val scanner = Scanner { filters = listOf(Filter.Service(serviceUuid)) }
-                                val advert  = withTimeoutOrNull(8_000) { scanner.advertisements.first() }
+                                Log.d(TAG, "Starting targeted BLE discovery window...")
+                                val advert = withTimeoutOrNull(8_000) { bleScanner.advertisements.first() }
 
                                 if (advert == null) {
                                     _connectionStatus.value = "Pi not found"
@@ -178,7 +213,15 @@ object PiConnectionManager {
                                 _standaloneMode.value   = false
                                 attempt = 0
 
-                                // Send CONNECT command + get MAC for pair_confirm
+                                // Launch observers FIRST so we don't miss connect_ack
+                                val j1 = launch { observeTrigger(peri) }
+                                val j2 = launch { observeTx(peri) }
+                                val j3 = launch { heartbeatWatchdog() }
+
+                                // Give observers a tiny moment to subscribe
+                                delay(100)
+
+                                // Send CONNECT command
                                 writeMutex.withLock {
                                     peri.write(rxChar, "CONNECT".toByteArray(), WriteType.WithResponse)
                                 }
@@ -200,11 +243,6 @@ object PiConnectionManager {
                                         put("data", JSONObject().put("stream_host", ip))
                                     }.toString())
                                 }
-
-                                // Launch observers
-                                val j1 = launch { observeTrigger(peri) }
-                                val j2 = launch { observeTx(peri) }
-                                val j3 = launch { heartbeatWatchdog() }
 
                                 if (prefs.edgeInferenceEnabled.firstOrNull() != false) {
                                     startEngines()
@@ -248,13 +286,13 @@ object PiConnectionManager {
             if (data.isEmpty()) return@collect
             when (data[0]) {
                 '1'.code.toByte() -> {
-                    // Trigger '1' = person detected → open TCP server for face image
-                    p2pManager?.startGroupAndReceiveImage { bitmap ->
-                        faceEngine?.processImage(bitmap)
+                    // V2: Route to unified pipeline (handles face + OCR + context)
+                    p2pManager?.startUnifiedReceiver { bitmap, frameType ->
+                        unifiedProcessor?.processFrame(bitmap, frameType)
                     }
                 }
                 '2'.code.toByte(), '3'.code.toByte() -> {
-                    // Trigger '2' = manual OCR request, '3' = auto-OCR (edge detected text)
+                    // Legacy OCR trigger path (kept for backward compat with older edge)
                     val isAuto = data[0] == '3'.code.toByte()
                     Log.i(TAG, "${if (isAuto) "Auto-" else ""}OCR frame trigger received")
                     p2pManager?.startOcrReceiver { bitmap ->
@@ -273,7 +311,6 @@ object PiConnectionManager {
                                         put("auto", isAuto)
                                     }.toString()
                                     _logs.value = (_logs.value + logEntry).takeLast(100)
-                                    // TTS is handled by OcrProcessor.onTextDetected callback
                                 } else {
                                     _logs.value = (_logs.value + """{"type":"ocr_result","text":"No text detected","auto":$isAuto}""").takeLast(100)
                                 }
@@ -289,7 +326,6 @@ object PiConnectionManager {
                     // Trigger '4' = edge camera document scan frame
                     Log.i(TAG, "Edge camera document scan frame trigger received")
                     p2pManager?.startOcrReceiver { bitmap ->
-                        // Route the frame to DocumentScannerManager for document processing
                         appContext?.let { ctx ->
                             com.platinumoon.echovision.ml.DocumentScannerManager
                                 .processEdgeCameraFrame(ctx, bitmap)
@@ -313,32 +349,17 @@ object PiConnectionManager {
                         _edgeVersion.value = json.optString("edge_version", "–")
                         Log.i(TAG, "Edge version: ${_edgeVersion.value}")
 
-                        val piSecret = json.optString("device_secret", "")
-                        if (piSecret.isNotBlank()) {
-                            appContext?.let { ctx ->
-                                scope.launch {
-                                    val prefs = PreferencesManager.getInstance(ctx)
-                                    val currentSecret = prefs.deviceSecret.first()
-                                    // Always sync secret from Pi; also ensures pairedDeviceId is set
-                                    // so the first-launch PairingScreen auto-dismisses.
-                                    if (currentSecret != piSecret) {
-                                        Log.i(TAG, "Syncing device secret from Pi")
-                                        val deviceId = android.provider.Settings.Secure.getString(
-                                            ctx.contentResolver,
-                                            android.provider.Settings.Secure.ANDROID_ID
-                                        ) ?: "android"
-                                        prefs.saveSecret(piSecret, deviceId)
-                                    } else {
-                                        // Secret matches — ensure pairedDeviceId is still set
-                                        val currentPairedId = prefs.pairedDeviceId.first()
-                                        if (currentPairedId.isEmpty()) {
-                                            val deviceId = android.provider.Settings.Secure.getString(
-                                                ctx.contentResolver,
-                                                android.provider.Settings.Secure.ANDROID_ID
-                                            ) ?: "android"
-                                            prefs.saveSecret(piSecret, deviceId)
-                                        }
-                                    }
+                        appContext?.let { ctx ->
+                            scope.launch {
+                                val prefs = PreferencesManager.getInstance(ctx)
+                                val currentPairedId = prefs.pairedDeviceId.first()
+                                if (currentPairedId.isEmpty()) {
+                                    val deviceId = android.provider.Settings.Secure.getString(
+                                        ctx.contentResolver,
+                                        android.provider.Settings.Secure.ANDROID_ID
+                                    ) ?: "android"
+                                    prefs.saveDeviceId(deviceId)
+                                    Log.i(TAG, "Saved device ID to clear pairing screen")
                                 }
                             }
                         }
@@ -376,7 +397,7 @@ object PiConnectionManager {
                             val dets = json.optJSONArray("detections")
                             if (dets != null && dets.length() > 0) {
                                 val detsJson = dets.toString()
-                                
+
                                 // Store detection events in EnvironmentContextRepository for recent voice query context
                                 val list = mutableListOf<Map<String, Any>>()
                                 for (i in 0 until dets.length()) {
@@ -419,6 +440,7 @@ object PiConnectionManager {
                         val score = json.optDouble("scene_score", 0.0)
                         Log.i(TAG, "Scene moved #$sceneId (score: $score), resetting face memory")
                         faceEngine?.resetSceneState()
+                        unifiedProcessor?.onSceneChanged()
                         com.platinumoon.echovision.ml.LocalLlmProcessor.onSceneChanged()
                     }
                 }
@@ -436,7 +458,7 @@ object PiConnectionManager {
                     _standaloneMode.value = true
                     Log.w(TAG, "Heartbeat timeout — standalone mode")
                     postStandaloneNotification()
-                    
+
                     // Force disconnect to trigger the reconnection loop
                     try {
                         peripheral?.disconnect()
@@ -723,9 +745,12 @@ object PiConnectionManager {
         connectionJob = null
         p2pManager?.shutdown()
         p2pManager = null
+        unifiedProcessor?.shutdown()
+        unifiedProcessor = null
         faceEngine?.shutdown()
         faceEngine = null
         reinforcementEngine = null
+        faceRepository = null
         peripheral = null
         _connectionStatus.value = "Disconnected"
     }

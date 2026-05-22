@@ -13,20 +13,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [p2p_bridge] %(messa
 log = logging.getLogger("p2p_bridge")
 
 CONFIG_DIR     = os.path.expanduser("~/.config/echovision")
-SECRET_FILE    = os.path.join(CONFIG_DIR, "device_secret.hex")
+
 CROP_PATH_FILE = "/tmp/.ev_crop_path"
 PORT           = 8988
 CONNECT_RETRIES = 3
-
-
-def load_secret() -> bytes:
-    try:
-        with open(SECRET_FILE) as f:
-            return bytes.fromhex(f.read().strip())
-    except Exception:
-        log.error("Device secret missing — run qr_pairing.py first")
-        return b"\x00" * 32
-
 def load_settings() -> dict:
     settings_file = os.path.join(CONFIG_DIR, "settings.json")
     try:
@@ -35,10 +25,6 @@ def load_settings() -> dict:
     except Exception:
         return {}
 
-
-def make_token(secret: bytes) -> bytes:
-    ts = str(int(time.time()) // 10).encode()
-    return hmac.HMAC(secret, ts, hashlib.sha256).digest()
 
 
 # ── Interface discovery via /proc (replaces netifaces) ────────────────────────
@@ -121,8 +107,7 @@ def send_image(iface: str) -> bool:
         except Exception: pass
         return False
 
-    secret = load_secret()
-    token  = make_token(secret)
+
     
     # Use Android IP from settings if available (sent via BLE), else fallback to gateway IP
     settings = load_settings()
@@ -138,14 +123,15 @@ def send_image(iface: str) -> bool:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.settimeout(10.0)
                 s.connect((go_ip, PORT))
-                s.sendall(token)
-                ack = s.recv(1)
-                if ack != b"\x01":
-                    log.error("HMAC rejected by Android"); return False
+
                 with open(fpath, "rb") as img:
                     data = img.read()
                 
-                header = json.dumps({"ts": int(time.time())}).encode()
+                # Determine frame type from path
+                frame_type = "full_frame" if "full_frame" in fpath else (
+                    "person_crop" if "person_crop" in fpath else "ocr_frame"
+                )
+                header = json.dumps({"ts": int(time.time()), "frame_type": frame_type}).encode()
                 s.sendall(struct.pack(">I", len(header)) + header + struct.pack(">I", len(data)) + data)
                 log.info(f"Sent {len(data)} bytes with header (attempt {attempt})")
             # Cleanup
@@ -166,10 +152,30 @@ def send_image(iface: str) -> bool:
 
 
 if __name__ == "__main__":
+    FULL_FRAME_PATH_FILE = "/tmp/.ev_full_frame_path"
     while True:
-        if not os.path.exists(CROP_PATH_FILE):
-            time.sleep(1)
+        # Check for full frame first (higher priority for unified pipeline), then person crop
+        path_file = None
+        if os.path.exists(FULL_FRAME_PATH_FILE):
+            path_file = FULL_FRAME_PATH_FILE
+        elif os.path.exists(CROP_PATH_FILE):
+            path_file = CROP_PATH_FILE
+
+        if path_file is None:
+            time.sleep(0.5)
             continue
+
+        # If it's a full frame, copy its path to CROP_PATH_FILE so send_image can pick it up
+        if path_file != CROP_PATH_FILE:
+            try:
+                with open(path_file) as f:
+                    content = f.read().strip()
+                with open(CROP_PATH_FILE, "w") as f:
+                    f.write(content)
+                os.unlink(path_file)
+            except Exception:
+                time.sleep(0.5)
+                continue
 
         iface = wait_for_p2p()
         if iface:
@@ -177,9 +183,7 @@ if __name__ == "__main__":
         
         p2p_iface = get_p2p_iface()
         if p2p_iface:
-            # If we are using a real P2P interface, wait for it to go down
             while get_p2p_iface():
                 time.sleep(1)
         else:
-            # On hotspot/shared Wi-Fi fallback, wait a bit before checking again
-            time.sleep(1)
+            time.sleep(0.5)

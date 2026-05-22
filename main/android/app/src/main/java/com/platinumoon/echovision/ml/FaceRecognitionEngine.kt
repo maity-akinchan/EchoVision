@@ -1,5 +1,6 @@
 package com.platinumoon.echovision.ml
 
+import com.platinumoon.echovision.data.FaceRepository
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
@@ -47,6 +48,9 @@ class FaceRecognitionEngine(
 
     var lastUnrecognizedEmbedding: FloatArray? = null
     var lastUnrecognizedDirection: String = "center"
+
+    /** Room-backed face repository for auto-enrollment. Set by PiConnectionManager. */
+    var faceRepository: FaceRepository? = null
 
     // HIGH-05: Single supervised scope for all coroutines owned by this engine
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -433,7 +437,7 @@ class FaceRecognitionEngine(
     }
 
     /** Reject blurry or very dark face crops to avoid bad embeddings. */
-    private fun isFaceQualityOk(bitmap: Bitmap): Boolean {
+    internal fun isFaceQualityOk(bitmap: Bitmap): Boolean {
         val scaled = Bitmap.createScaledBitmap(bitmap, 64, 64, false)
         val pixels = IntArray(64 * 64)
         scaled.getPixels(pixels, 0, 64, 0, 0, 64, 64)
@@ -491,7 +495,7 @@ class FaceRecognitionEngine(
         }
     }
 
-    private fun cropBitmap(src: Bitmap, rect: Rect): Bitmap? = try {
+    internal fun cropBitmap(src: Bitmap, rect: Rect): Bitmap? = try {
         val x = rect.left.coerceAtLeast(0)
         val y = rect.top.coerceAtLeast(0)
         val w = rect.width().coerceAtMost(src.width - x)
@@ -499,7 +503,7 @@ class FaceRecognitionEngine(
         if (w > 0 && h > 0) Bitmap.createBitmap(src, x, y, w, h) else null
     } catch (e: Exception) { null }
 
-    private fun getEmbedding(bitmap: Bitmap): FloatArray? {
+    internal fun getEmbedding(bitmap: Bitmap): FloatArray? {
         val tfl = tflite ?: return null
         
         val scaled = Bitmap.createScaledBitmap(bitmap, 160, 160, false)
@@ -577,4 +581,178 @@ class FaceRecognitionEngine(
         tflite?.close()
         faceDetector.close()
     }
+
+    // ── Unified Pipeline API ──────────────────────────────────────────────────
+
+    /**
+     * Process a bitmap for the unified pipeline.
+     * Returns a [FaceResult] instead of speaking directly.
+     * TTS is owned by [UnifiedFrameProcessor] / [GeminiProcessor].
+     */
+    suspend fun processForUnifiedPipeline(
+        bitmap: Bitmap,
+        direction: String = "center"
+    ): FaceResult? {
+        val tfl = tflite ?: return null
+
+        try {
+            val w = bitmap.width
+            val h = bitmap.height
+
+            // Pass 1: MLKit on upper 50%
+            val upperH = (h * 0.50).toInt().coerceAtLeast(32)
+            var faces: List<com.google.mlkit.vision.face.Face> = emptyList()
+            var usedBitmap = bitmap
+            var upperPart: Bitmap? = null
+            var upscaled: Bitmap? = null
+
+            if (upperH >= 32 && upperH <= h) {
+                upperPart = Bitmap.createBitmap(bitmap, 0, 0, w, upperH.coerceAtMost(h))
+                faces = com.google.android.gms.tasks.Tasks.await(
+                    faceDetector.process(com.google.mlkit.vision.common.InputImage.fromBitmap(upperPart, 0))
+                )
+                if (faces.isNotEmpty()) usedBitmap = upperPart
+            }
+
+            // Pass 2: 2× upscale
+            if (faces.isEmpty()) {
+                upscaled = Bitmap.createScaledBitmap(bitmap, w * 2, h * 2, true)
+                faces = com.google.android.gms.tasks.Tasks.await(
+                    faceDetector.process(com.google.mlkit.vision.common.InputImage.fromBitmap(upscaled, 0))
+                )
+                if (faces.isNotEmpty()) usedBitmap = upscaled
+            }
+
+            // Pass 3: full image
+            if (faces.isEmpty()) {
+                faces = com.google.android.gms.tasks.Tasks.await(
+                    faceDetector.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap, 0))
+                )
+                if (faces.isNotEmpty()) usedBitmap = bitmap
+            }
+
+            val result: FaceResult?
+
+            if (faces.isNotEmpty()) {
+                val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
+                val box = face.boundingBox
+                val currentMin = reinforcementEngine?.minFaceSize ?: minFaceSize
+                if (box.width() < currentMin || box.height() < currentMin) {
+                    result = null
+                } else {
+                    val faceCrop = cropBitmap(usedBitmap, box) ?: usedBitmap
+                    if (!isFaceQualityOk(faceCrop)) {
+                        if (faceCrop !== usedBitmap && faceCrop !== bitmap) faceCrop.recycle()
+                        result = null
+                    } else {
+                        val emb = getEmbedding(faceCrop)
+                        if (emb == null) {
+                            result = null
+                        } else {
+                            // Try legacy in-memory faces first
+                            val legacyIdentity = recognizeFace(emb)
+                            if (legacyIdentity != "Unrecognized") {
+                                result = FaceResult(
+                                    identity = legacyIdentity,
+                                    isRecognized = true,
+                                    direction = direction,
+                                    confidence = similarityThreshold
+                                )
+                            } else {
+                                // Try Room DB via FaceRepository
+                                val repoResult = faceRepository?.recognize(emb)
+                                if (repoResult != null) {
+                                    result = FaceResult(
+                                        identity = repoResult.second,
+                                        isRecognized = true,
+                                        direction = direction,
+                                        faceId = repoResult.first,
+                                        confidence = similarityThreshold
+                                    )
+                                } else {
+                                    // Create thumbnail for auto-enrollment
+                                    val thumb = Bitmap.createScaledBitmap(faceCrop, 160, 160, true)
+                                    lastUnrecognizedEmbedding = emb
+                                    lastUnrecognizedDirection = direction
+                                    result = FaceResult(
+                                        identity = "Unrecognized",
+                                        isRecognized = false,
+                                        direction = direction,
+                                        embedding = emb,
+                                        faceBitmap = thumb
+                                    )
+                                }
+                            }
+                        }
+                        if (faceCrop !== usedBitmap && faceCrop !== bitmap) faceCrop.recycle()
+                    }
+                }
+            } else {
+                // Pass 4: Blind embedding on top 45%
+                val blindH = (h * 0.45).toInt().coerceAtLeast(32)
+                val blindCrop = Bitmap.createBitmap(bitmap, 0, 0, w, blindH.coerceAtMost(h))
+                val emb = getEmbedding(blindCrop)
+                blindCrop.recycle()
+                if (emb == null) {
+                    result = null
+                } else {
+                    val legacyIdentity = recognizeFace(emb)
+                    if (legacyIdentity != "Unrecognized") {
+                        result = FaceResult(
+                            identity = legacyIdentity,
+                            isRecognized = true,
+                            direction = direction,
+                            confidence = similarityThreshold
+                        )
+                    } else {
+                        val repoResult = faceRepository?.recognize(emb)
+                        if (repoResult != null) {
+                            result = FaceResult(
+                                identity = repoResult.second,
+                                isRecognized = true,
+                                direction = direction,
+                                faceId = repoResult.first,
+                                confidence = similarityThreshold
+                            )
+                        } else {
+                            lastUnrecognizedEmbedding = emb
+                            lastUnrecognizedDirection = direction
+                            result = FaceResult(
+                                identity = "Unrecognized",
+                                isRecognized = false,
+                                direction = direction,
+                                embedding = emb
+                            )
+                        }
+                    }
+                }
+            }
+
+            upperPart?.recycle()
+            upscaled?.recycle()
+            return result
+
+        } catch (e: Exception) {
+            Log.e(TAG, "processForUnifiedPipeline error: ${e.message}", e)
+            return null
+        }
+    }
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Data Classes
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Result from face recognition in the unified pipeline.
+ * Returned by [FaceRecognitionEngine.processForUnifiedPipeline].
+ */
+data class FaceResult(
+    val identity: String,
+    val isRecognized: Boolean,
+    val direction: String,
+    val faceId: Long? = null,
+    val confidence: Float = 0f,
+    val embedding: FloatArray? = null,
+    val faceBitmap: Bitmap? = null
+)

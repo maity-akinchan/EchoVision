@@ -55,53 +55,51 @@ fun MainApp() {
     // Show a loading frame while DataStore hydrates
     if (pairedDeviceId == null) return
 
-    // First-time launch: show the searching screen instead of Status.
-    // Once the Pi sends connect_ack, PiConnectionManager.observeTx saves the
-    // secret (pairedDeviceId becomes non-empty) so we never land here again.
-    if (pairedDeviceId!!.isEmpty()) {
-        PairingScreen(onPaired = {
-            navController.navigate("Status") {
-                popUpTo(0) { inclusive = true }
-            }
-        })
-        return
+    // Determine initial destination once when preferences are loaded
+    val startDest = remember {
+        if (pairedDeviceId!!.isEmpty()) "Pairing" else "Status"
     }
+
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
 
     Scaffold(
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp
-            ) {
-                val entry   by navController.currentBackStackEntryAsState()
-                val current = entry?.destination?.route
-                NAV_ITEMS.forEach { item ->
-                    val selected = current == item.route
-                    NavigationBarItem(
-                        icon = {
-                            Icon(
-                                if (selected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = null
-                            )
-                        },
-                        label = { Text(item.label) },
-                        selected = selected,
-                        onClick = {
-                            navController.navigate(item.route) {
-                                popUpTo(navController.graph.startDestinationId) { saveState = true }
-                                launchSingleTop = true
-                                restoreState    = true
-                            }
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor    = MaterialTheme.colorScheme.primaryContainer,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.semantics { contentDescription = item.desc }
-                    )
+            if (currentRoute != "Pairing") {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp
+                ) {
+                    val entry   by navController.currentBackStackEntryAsState()
+                    val current = entry?.destination?.route
+                    NAV_ITEMS.forEach { item ->
+                        val selected = current == item.route
+                        NavigationBarItem(
+                            icon = {
+                                Icon(
+                                    if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = null
+                                )
+                            },
+                            label = { Text(item.label) },
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(item.route) {
+                                    popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState    = true
+                                }
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor    = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.semantics { contentDescription = item.desc }
+                        )
+                    }
                 }
             }
         },
@@ -114,7 +112,7 @@ fun MainApp() {
         ) {
             NavHost(
                 navController    = navController,
-                startDestination = "Status",
+                startDestination = startDest,
             ) {
                 composable("Status")   { StatusScreen() }
                 composable("Logs")     { LogsScreen() }
@@ -130,9 +128,23 @@ fun MainApp() {
                 composable("Faces")     { FacesScreen() }
                 composable("Documents") { DocumentsScreen() }
                 composable("Pairing")  {
+                    val scope = rememberCoroutineScope()
                     PairingScreen(onPaired = {
-                        navController.navigate("Status") {
-                            popUpTo("Pairing") { inclusive = true }
+                        scope.launch {
+                            while (true) {
+                                val hasGraph = try {
+                                    navController.graph != null
+                                } catch (e: Exception) {
+                                    false
+                                }
+                                if (hasGraph) {
+                                    navController.navigate("Status") {
+                                        popUpTo("Pairing") { inclusive = true }
+                                    }
+                                    break
+                                }
+                                kotlinx.coroutines.delay(50)
+                            }
                         }
                     })
                 }
