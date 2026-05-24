@@ -219,6 +219,7 @@ object PiConnectionManager {
                                 val j1 = launch { observeTrigger(peri) }
                                 val j2 = launch { observeTx(peri) }
                                 val j3 = launch { heartbeatWatchdog() }
+                                val j4 = launch { backgroundAgentPoller() }
 
                                 // Give observers a tiny moment to subscribe
                                 delay(100)
@@ -475,6 +476,24 @@ object PiConnectionManager {
                         Log.e(TAG, "Failed to disconnect after heartbeat timeout", e)
                     }
                 }
+            }
+        }
+    }
+
+    // ── Voice Agent Background Poller ─────────────────────────────────────────
+    private suspend fun backgroundAgentPoller() {
+        while (true) {
+            delay(10_000)
+            if (appContext == null) continue
+            val prefs = PreferencesManager.getInstance(appContext!!)
+            val edgeEnabled = prefs.edgeInferenceEnabled.firstOrNull() ?: true
+            if (!edgeEnabled && !_standaloneMode.value) {
+                // Trigger '2' captures a high-res frame on the Pi and sends it via TCP
+                Log.d(TAG, "Polling frame for Voice Agent (Edge Inference is OFF)")
+                sendAction("trigger", "2")
+                // Let UnifiedFrameProcessor handle the description
+                delay(2000) // Wait for frame to arrive
+                unifiedProcessor?.onAutoAgentTick()
             }
         }
     }

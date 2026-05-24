@@ -120,8 +120,6 @@ class InferenceEngine:
                 if ret and frame is not None and frame.size > 0:
                     # Rotate 90° clockwise (right) to correct physical camera mounting
                     frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
-                    # Fix libcamerify channel swap (RGB -> BGR)
-                    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
                     self._frame_buffer.append((time.time(), frame))
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:
@@ -314,13 +312,10 @@ class InferenceEngine:
                 log.warning("OCR capture failed: no frame in buffer")
                 return
             _, frame = self._frame_buffer[0]
-            # 2× upscale and sharpen: dramatically improves ML Kit accuracy for fine print
+            # 2.0× upscale: improves ML Kit accuracy for fine print
             h, w = frame.shape[:2]
             if w < 1600:
-                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LANCZOS4)
-            # Apply subtle unsharp mask to improve text edge contrast
-            kernel = np.array([[0, -0.5, 0], [-0.5, 3, -0.5], [0, -0.5, 0]])
-            frame = cv2.filter2D(frame, -1, kernel)
+                frame = cv2.resize(frame, (int(w * 2.0), int(h * 2.0)), interpolation=cv2.INTER_LINEAR)
             ocr_dir = "/tmp/echovision"
             os.makedirs(ocr_dir, exist_ok=True)
             path = os.path.join(ocr_dir, "ocr_frame.jpg")
@@ -347,12 +342,10 @@ class InferenceEngine:
                 log.warning("Doc scan capture failed: no frame in buffer")
                 return
             _, frame = self._frame_buffer[0]
-            # 2× upscale and sharpen for document text
+            # 2.0× upscale using fast linear interpolation to prevent Pi CPU crashes
             h, w = frame.shape[:2]
             if w < 1600:
-                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LANCZOS4)
-            kernel = np.array([[0, -0.5, 0], [-0.5, 3, -0.5], [0, -0.5, 0]])
-            frame = cv2.filter2D(frame, -1, kernel)
+                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR)
             
             doc_dir = "/tmp/echovision"
             os.makedirs(doc_dir, exist_ok=True)
@@ -658,6 +651,20 @@ class InferenceEngine:
     def _announce(self, dets, frame=None):
         now = time.time()
 
+        # Send detections to BLE server regardless of connection state
+        try:
+            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": True}) + "\n")
+            self._det_w.flush()
+        except Exception as e:
+            log.warning(f"det pipe write: {e}")
+
+        # Save person crop for P2P face recognition transfer AND V2 full frame continuously
+        if frame is not None:
+            persons = [d for d in dets if d["label"] == "person" and "box" in d]
+            if persons:
+                self._save_person_crop(frame, persons[0])
+            self._save_full_frame(frame)
+
         # BUG 1 FIX: Check for high-priority detections that bypass silence timer
         high_priority = [d for d in dets if d["label"] in HIGH_PRIORITY_LABELS]
 
@@ -679,21 +686,6 @@ class InferenceEngine:
                     color = self._guess_traffic_light_color(frame, d["box"])
                     if color:
                         d["traffic_light_color"] = color
-
-        # Send detections to BLE server regardless of connection state
-        try:
-            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": True}) + "\n")
-            self._det_w.flush()
-        except Exception as e:
-            log.warning(f"det pipe write: {e}")
-
-        # Save person crop for P2P face recognition transfer
-        if frame is not None:
-            persons = [d for d in dets if d["label"] == "person" and "box" in d]
-            if persons:
-                self._save_person_crop(frame, persons[0])
-            # V2: Save full frame for Android's unified pipeline
-            self._save_full_frame(frame)
 
         # Object-detection speech is owned by the edge device. Android may add
         # face-recognition speech later, but it should not be required for basic

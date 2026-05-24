@@ -44,6 +44,14 @@ class UnifiedFrameProcessor(
     private val onTtsOutput: (String) -> Unit
 ) {
 
+    private val voiceAgent = VoiceAgentManager(context) { command ->
+        handleVoiceCommand(command)
+    }
+
+    init {
+        voiceAgent.startListening()
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val processing = AtomicBoolean(false)
     private val frameCounter = AtomicInteger(0)
@@ -61,6 +69,12 @@ class UnifiedFrameProcessor(
     /** Rolling context for Gemini prompts. */
     private var lastContextWindow: GeminiProcessor.ContextWindow = GeminiProcessor.ContextWindow()
     private var sceneChangeCount = 0
+
+    /** Last downscaled frame for Voice Agent */
+    private var lastAgentFrame: Bitmap? = null
+    
+    /** Timestamp of last Voice Agent auto-trigger */
+    private var lastAutoAgentTime: Long = 0L
 
     // ── Configuration ─────────────────────────────────────────────────────────
 
@@ -103,6 +117,10 @@ class UnifiedFrameProcessor(
 
         scope.launch {
             try {
+                // Keep a small copy of the frame for the Voice Agent
+                lastAgentFrame?.recycle()
+                lastAgentFrame = Bitmap.createScaledBitmap(bitmap, 640, (640f * bitmap.height / bitmap.width).toInt(), true)
+
                 val result = processInternal(bitmap, frame, frameType, piDetections)
                 _lastResult.value = result
 
@@ -357,9 +375,76 @@ class UnifiedFrameProcessor(
         return GeminiProcessor.TTSMode.STANDARD
     }
 
+    // ── Voice Agent / Voice Commands ──────────────────────────────────────────
+
+    private fun handleVoiceCommand(command: String) {
+        val bitmapCopy = lastAgentFrame?.copy(Bitmap.Config.ARGB_8888, false)
+        val contextWindow = GeminiProcessor.ContextWindow(
+            recentDetections = EnvironmentContextRepository.getRecentEvents(30).flatMap { it.detections },
+            activeFaces = listOfNotNull(_lastResult.value?.faceResult?.identity),
+            recentOcrTexts = listOfNotNull(_lastResult.value?.ocrResult?.fullText),
+            sceneChangeCount = sceneChangeCount,
+            lastSceneDescription = GeminiProcessor.lastDescription,
+            isNewScene = false
+        )
+
+        scope.launch {
+            val prefs = com.platinumoon.echovision.data.prefs.PreferencesManager.getInstance(context)
+            val apiKey = prefs.getGeminiApiKey() ?: return@launch
+
+            val response = GeminiProcessor.callGeminiVoiceAgent(
+                apiKey = apiKey,
+                userPrompt = command,
+                bitmap = bitmapCopy,
+                contextWindow = contextWindow,
+                context = context
+            )
+
+            bitmapCopy?.recycle()
+
+            if (response != null) {
+                // Play audio if provided
+                if (!response.audioBase64.isNullOrEmpty()) {
+                    voiceAgent.playGeminiAudio(response.audioBase64)
+                } else if (!response.text.isNullOrEmpty()) {
+                    // Fallback to text TTS
+                    onTtsOutput(response.text)
+                }
+
+                // Execute tool calls if any
+                if (response.functionName == "set_inference_speed" && response.functionArgs != null) {
+                    val delay = response.functionArgs.optDouble("delay", 0.05).toFloat()
+                    prefs.set(com.platinumoon.echovision.data.prefs.PreferenceKeys.INFERENCE_DELAY, delay)
+                    com.platinumoon.echovision.connection.pi.PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_delay":$delay}}""")
+                    // Synthesize confirmation
+                    if (response.audioBase64.isNullOrEmpty()) onTtsOutput("Inference speed adjusted.")
+                } else if (response.functionName == "toggle_edge_inference" && response.functionArgs != null) {
+                    val enabled = response.functionArgs.optBoolean("enabled", true)
+                    prefs.set(com.platinumoon.echovision.data.prefs.PreferenceKeys.EDGE_INFERENCE_ENABLED, enabled)
+                    com.platinumoon.echovision.connection.pi.PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_running":$enabled}}""")
+                    if (response.audioBase64.isNullOrEmpty()) onTtsOutput("Edge inference " + if (enabled) "enabled" else "disabled")
+                }
+            }
+        }
+    }
+
+    /** Called periodically (e.g. every 10s) from PiConnectionManager when Edge Inference is OFF. */
+    fun onAutoAgentTick() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoAgentTime < 10000L) return
+        lastAutoAgentTime = now
+
+        // Act like the user asked "What am I looking at?" to get a natural scene description
+        // This is only triggered if edge inference is off and we polled a frame.
+        handleVoiceCommand("Describe what I am looking at right now.")
+    }
+
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     fun shutdown() {
+        voiceAgent.shutdown()
+        lastAgentFrame?.recycle()
+        lastAgentFrame = null
         scope.cancel()
     }
 }

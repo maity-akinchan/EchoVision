@@ -425,6 +425,136 @@ object GeminiProcessor {
         }
     }
 
+    // ── Voice Agent Mode (Audio + Tools) ──────────────────────────────────────
+
+    data class AgentResponse(
+        val text: String?,
+        val audioBase64: String?,
+        val functionName: String?,
+        val functionArgs: JSONObject?
+    )
+
+    suspend fun callGeminiVoiceAgent(
+        apiKey: String,
+        userPrompt: String,
+        bitmap: Bitmap?,
+        contextWindow: ContextWindow,
+        context: Context
+    ): AgentResponse? = withContext(Dispatchers.IO) {
+        val url = URL("$ENDPOINT?key=$apiKey")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.connectTimeout = 8000
+        conn.readTimeout = 15000
+        conn.doOutput = true
+
+        val parts = JSONArray()
+        // Include scene context
+        val contextStr = buildContextPrompt("[]", contextWindow.activeFaces, contextWindow.recentOcrTexts, contextWindow, TTSMode.STANDARD)
+        parts.put(JSONObject().put("text", "Context:\n${contextStr}\n\nUser command: $userPrompt"))
+
+        if (bitmap != null) {
+            val baos = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            parts.put(JSONObject().apply {
+                put("inline_data", JSONObject().apply {
+                    put("mime_type", "image/jpeg")
+                    put("data", b64)
+                })
+            })
+        }
+
+        // Tools for controlling app settings
+        val tools = JSONArray().put(JSONObject().apply {
+            put("function_declarations", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("name", "set_inference_speed")
+                    put("description", "Changes the AI inference speed/delay. A lower delay means faster inference but more battery use.")
+                    put("parameters", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("delay", JSONObject().apply {
+                                put("type", "NUMBER")
+                                put("description", "Delay in seconds. Fast = 0.05, Normal = 0.5, Slow = 1.0 or 2.0")
+                            })
+                        })
+                        put("required", JSONArray().put("delay"))
+                    })
+                })
+                put(JSONObject().apply {
+                    put("name", "toggle_edge_inference")
+                    put("description", "Turns the local edge device object detection on or off.")
+                    put("parameters", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("enabled", JSONObject().apply {
+                                put("type", "BOOLEAN")
+                                put("description", "true to enable, false to disable")
+                            })
+                        })
+                        put("required", JSONArray().put("enabled"))
+                    })
+                })
+            })
+        })
+
+        val requestBody = JSONObject().apply {
+            put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", 
+                "You are EchoVision, a helpful AI assistant for a blind person wearing smart glasses. You can see through their glasses camera. Answer their commands naturally and concisely. You can also change their app settings using tools if requested."))))
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", parts)
+            }))
+            put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")))
+            put("tools", tools)
+        }
+
+        try {
+            val writer = OutputStreamWriter(conn.outputStream)
+            writer.write(requestBody.toString())
+            writer.flush()
+            writer.close()
+
+            if (conn.responseCode != 200) {
+                val errorBody = conn.errorStream?.bufferedReader()?.readText() ?: "No error body"
+                Log.e(TAG, "Gemini Agent HTTP ${conn.responseCode}: $errorBody")
+                return@withContext null
+            }
+
+            val responseJson = JSONObject(conn.inputStream.bufferedReader().readText())
+            val candidates = responseJson.optJSONArray("candidates")
+            val partsArr = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+
+            var text: String? = null
+            var audioBase64: String? = null
+            var funcName: String? = null
+            var funcArgs: JSONObject? = null
+
+            if (partsArr != null) {
+                for (i in 0 until partsArr.length()) {
+                    val part = partsArr.getJSONObject(i)
+                    if (part.has("text")) text = part.getString("text")
+                    if (part.has("inlineData")) {
+                        val inlineData = part.getJSONObject("inlineData")
+                        if (inlineData.optString("mimeType").startsWith("audio")) {
+                            audioBase64 = inlineData.getString("data")
+                        }
+                    }
+                    if (part.has("functionCall")) {
+                        val call = part.getJSONObject("functionCall")
+                        funcName = call.getString("name")
+                        funcArgs = call.getJSONObject("args")
+                    }
+                }
+            }
+            AgentResponse(text, audioBase64, funcName, funcArgs)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     // ── API Key Management ────────────────────────────────────────────────────
 
     private fun getApiKey(context: Context): String? {
