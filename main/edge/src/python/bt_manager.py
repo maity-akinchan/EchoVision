@@ -144,9 +144,14 @@ class BTManager:
                     tws = json.load(f).get("tws_audio_enabled", False)
             if tws:
                 subprocess.run(["sudo", "hciconfig", "hci0", "class", "0x240404"], check=False)
-                log.info("Set BT class to 0x240404 (TWS Audio mode)")
+                subprocess.run(["sudo", "systemctl", "start", "bluealsa"], check=False)
+                subprocess.run(["sudo", "systemctl", "start", "bluealsa-aplay"], check=False)
+                log.info("Set BT class to 0x240404 and started bluealsa (TWS Audio mode)")
             else:
                 subprocess.run(["sudo", "hciconfig", "hci0", "class", "0x000000"], check=False)
+                subprocess.run(["sudo", "systemctl", "stop", "bluealsa-aplay"], check=False)
+                subprocess.run(["sudo", "systemctl", "stop", "bluealsa"], check=False)
+                log.info("TWS Audio mode disabled")
         except Exception as e:
             log.warning(f"Failed to read/apply TWS setting: {e}")
             

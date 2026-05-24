@@ -205,6 +205,14 @@ class BLEServer:
                             tws = patch["tws_audio_enabled"]
                             cls_val = "0x240404" if tws else "0x000000"
                             subprocess.run(["sudo", "hciconfig", "hci0", "class", cls_val], check=False)
+                            if tws:
+                                subprocess.run(["sudo", "systemctl", "start", "bluealsa"], check=False)
+                                subprocess.run(["sudo", "systemctl", "start", "bluealsa-aplay"], check=False)
+                                log.info("TWS mode enabled: bluealsa services started")
+                            else:
+                                subprocess.run(["sudo", "systemctl", "stop", "bluealsa-aplay"], check=False)
+                                subprocess.run(["sudo", "systemctl", "stop", "bluealsa"], check=False)
+                                log.info("TWS mode disabled: bluealsa services stopped")
                             log.info(f"Set BT class to {cls_val} for TWS mode: {tws}")
                         except Exception as e:
                             log.warning(f"Failed to set BT class: {e}")
