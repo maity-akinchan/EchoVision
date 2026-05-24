@@ -120,6 +120,8 @@ class InferenceEngine:
                 if ret and frame is not None and frame.size > 0:
                     # Rotate 90° clockwise (right) to correct physical camera mounting
                     frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+                    # Fix libcamerify channel swap (RGB -> BGR)
+                    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
                     self._frame_buffer.append((time.time(), frame))
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:
@@ -303,6 +305,8 @@ class InferenceEngine:
     # ── OCR frame capture (on-demand, sent to Android for ML Kit processing) ──
     def _capture_ocr_frame(self):
         """Capture a high-res frame and save for P2P transfer to Android.
+        Upscales the frame 2× before saving to improve ML Kit text detection on
+        small/fine text (product labels, form fields, street signs, etc.).
         Uses the threaded frame buffer to avoid race conditions with cap.read().
         """
         try:
@@ -310,10 +314,17 @@ class InferenceEngine:
                 log.warning("OCR capture failed: no frame in buffer")
                 return
             _, frame = self._frame_buffer[0]
+            # 2× upscale and sharpen: dramatically improves ML Kit accuracy for fine print
+            h, w = frame.shape[:2]
+            if w < 1600:
+                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LANCZOS4)
+            # Apply subtle unsharp mask to improve text edge contrast
+            kernel = np.array([[0, -0.5, 0], [-0.5, 3, -0.5], [0, -0.5, 0]])
+            frame = cv2.filter2D(frame, -1, kernel)
             ocr_dir = "/tmp/echovision"
             os.makedirs(ocr_dir, exist_ok=True)
             path = os.path.join(ocr_dir, "ocr_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
             # Write path file for p2p_bridge to pick up
             with open("/tmp/.ev_crop_path", "w") as f:
                 f.write(path)
@@ -336,6 +347,13 @@ class InferenceEngine:
                 log.warning("Doc scan capture failed: no frame in buffer")
                 return
             _, frame = self._frame_buffer[0]
+            # 2× upscale and sharpen for document text
+            h, w = frame.shape[:2]
+            if w < 1600:
+                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LANCZOS4)
+            kernel = np.array([[0, -0.5, 0], [-0.5, 3, -0.5], [0, -0.5, 0]])
+            frame = cv2.filter2D(frame, -1, kernel)
+            
             doc_dir = "/tmp/echovision"
             os.makedirs(doc_dir, exist_ok=True)
             path = os.path.join(doc_dir, "doc_scan_frame.jpg")
@@ -570,32 +588,71 @@ class InferenceEngine:
     # ── Traffic light color heuristic ──────────────────────────────────────────
     @staticmethod
     def _guess_traffic_light_color(frame, box):
-        """Crop traffic light bbox and guess dominant light color (red/green/yellow)."""
+        """Crop traffic light bbox and guess dominant light color (red/green/yellow).
+        
+        Strategy: check each vertical third of the bounding box independently.
+        Red light lives in the top third, yellow in the middle, green in the bottom.
+        The brightest region with V > 150 in that third wins.
+        """
         try:
             h_f, w_f = frame.shape[:2]
             ymin, xmin, ymax, xmax = box
             y1 = int(ymin * h_f); y2 = int(ymax * h_f)
             x1 = int(xmin * w_f); x2 = int(xmax * w_f)
             crop = frame[y1:y2, x1:x2]
-            if crop.size == 0:
+            if crop.size == 0 or (y2 - y1) < 9:
                 return ""
             hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-            # Sample brightest region
-            v_channel = hsv[:, :, 2]
-            bright_mask = v_channel > 150
-            if bright_mask.sum() < 10:
-                return ""
-            h_vals = hsv[:, :, 0][bright_mask]
-            median_h = float(np.median(h_vals))
-            if median_h < 15 or median_h > 165:
-                return "red"
-            elif 15 <= median_h < 40:
-                return "yellow"
-            elif 40 <= median_h < 90:
-                return "green"
+            h_px = hsv.shape[0]
+            t1 = h_px // 3
+            t2 = (2 * h_px) // 3
+
+            def zone_score(region):
+                v = region[:, :, 2]
+                mask = v > 150
+                if mask.sum() < 5:
+                    return None, 0
+                hvals = region[:, :, 0][mask]
+                med_h = float(np.median(hvals))
+                score = int(mask.sum())
+                return med_h, score
+
+            zones = [
+                ("red",    hsv[:t1, :, :]),
+                ("yellow", hsv[t1:t2, :, :]),
+                ("green",  hsv[t2:, :, :]),
+            ]
+
+            best_color = ""
+            best_score = 0
+            for name, region in zones:
+                med_h, score = zone_score(region)
+                if med_h is None or score <= best_score:
+                    continue
+                # HSV hue in OpenCV is 0-179
+                if name == "red" and (med_h < 15 or med_h > 160):
+                    best_score = score; best_color = "red"
+                elif name == "yellow" and 15 <= med_h < 40:
+                    best_score = score; best_color = "yellow"
+                elif name == "green" and 40 <= med_h < 90:
+                    best_score = score; best_color = "green"
+
+            # Fallback: if zone heuristic fails, use global median
+            if not best_color:
+                v_ch = hsv[:, :, 2]
+                bright = v_ch > 150
+                if bright.sum() >= 10:
+                    med = float(np.median(hsv[:, :, 0][bright]))
+                    if med < 15 or med > 160:
+                        best_color = "red"
+                    elif 15 <= med < 40:
+                        best_color = "yellow"
+                    elif 40 <= med < 90:
+                        best_color = "green"
+
         except Exception:
             pass
-        return ""
+        return best_color
 
     # ── Announce ───────────────────────────────────────────────────────────────
     def _announce(self, dets, frame=None):
@@ -735,9 +792,18 @@ class InferenceEngine:
         Resolution is controlled via LIBCAMERA_WIDTH/HEIGHT env vars
         (set by environment or bootstrap.sh) or defaults to the sensor's preferred mode."""
         cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
+        
+        # Request a widescreen resolution for maximum peripheral vision. 
+        # If the camera doesn't support exactly 1280x720, it will pick the closest supported wide mode.
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        
         if not cap.isOpened():
             log.warning("Camera open failed, retrying with default backend…")
             cap = cv2.VideoCapture(0)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            
         # Warm-up: libcamerify needs a few frames to stabilize
         time.sleep(1.5)
         for _ in range(10):

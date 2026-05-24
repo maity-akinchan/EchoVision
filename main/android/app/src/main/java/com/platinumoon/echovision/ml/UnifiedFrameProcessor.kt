@@ -141,7 +141,7 @@ class UnifiedFrameProcessor(
         frameType: String,
         piDetections: String?
     ): UnifiedFrameResult {
-        val faceDeferred: Deferred<FaceResult?>? = if (shouldRunFace(frameNum, frameType)) {
+        val faceDeferred: Deferred<FaceResult?>? = if (shouldRunFace(frameNum, frameType, piDetections)) {
             scope.async { runFaceRecognition(bitmap) }
         } else null
 
@@ -167,9 +167,18 @@ class UnifiedFrameProcessor(
         )
     }
 
-    private fun shouldRunFace(frameNum: Int, frameType: String): Boolean {
+    private fun shouldRunFace(frameNum: Int, frameType: String, piDetections: String?): Boolean {
         if (faceEngine == null) return false
         if (frameType == "person_crop") return true  // Always run face on person crops
+        // Run face recognition if Pi confirmed a person is present — don't wait for frame counter
+        if (piDetections != null) {
+            try {
+                val arr = org.json.JSONArray(piDetections)
+                for (i in 0 until arr.length()) {
+                    if (arr.getJSONObject(i).optString("label", "") == "person") return true
+                }
+            } catch (_: Exception) {}
+        }
         return frameNum % faceRecogFrequency == 0
     }
 

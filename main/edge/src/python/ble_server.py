@@ -199,6 +199,16 @@ class BLEServer:
                         except (TypeError, ValueError) as exc:
                             log.warning(f"Ignored invalid volume value: {patch.get('volume')!r} ({exc})")
                             del patch["volume"]
+                    
+                    if "tws_audio_enabled" in patch:
+                        try:
+                            tws = patch["tws_audio_enabled"]
+                            cls_val = "0x240404" if tws else "0x000000"
+                            subprocess.run(["sudo", "hciconfig", "hci0", "class", cls_val], check=False)
+                            log.info(f"Set BT class to {cls_val} for TWS mode: {tws}")
+                        except Exception as e:
+                            log.warning(f"Failed to set BT class: {e}")
+                            
                     self._save(patch)
                     self._cmd_w.write(json.dumps({"action": "update_settings", "data": patch}) + "\n")
                     self._cmd_w.flush()

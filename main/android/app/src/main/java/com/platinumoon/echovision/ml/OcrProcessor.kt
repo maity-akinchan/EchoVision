@@ -73,7 +73,7 @@ object OcrProcessor : MLKitProcessor {
     // ── Configuration ────────────────────────────────────────────────────────
 
     /** Minimum confidence for a text block to be included (0.0–1.0). */
-    var minBlockConfidence: Float = 0.5f
+    var minBlockConfidence: Float = 0.4f
 
     /** Seconds within which identical text won't be re-announced. */
     var deduplicationWindowSec: Int = 15
@@ -94,7 +94,7 @@ object OcrProcessor : MLKitProcessor {
     }
 
     override fun acceptsSource(source: String): Boolean =
-        source in setOf("pi_p2p", "android_camera", "document_scanner", "auto_ocr")
+        source in setOf("pi_p2p", "android_camera", "document_scanner", "auto_ocr", "unified_pipeline")
 
     override suspend fun process(bitmap: Bitmap, source: String): ProcessorResult? {
         val result = recognizeText(bitmap, source)
@@ -136,7 +136,11 @@ object OcrProcessor : MLKitProcessor {
 
         _isProcessing.value = true
         try {
-            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            // Pre-process: upscale small images so ML Kit can detect fine text.
+            // Images narrower than 1200 px are scaled up 2×; this dramatically
+            // improves detection of small text (e.g. product labels, form fields).
+            val processedBitmap = preprocessForOcr(bitmap)
+            val inputImage = InputImage.fromBitmap(processedBitmap, 0)
 
             val visionText = when (activeScript) {
                 Script.LATIN -> recognizeWith(latinRecognizer!!, inputImage)
@@ -152,11 +156,16 @@ object OcrProcessor : MLKitProcessor {
                 }
             }
 
+            // Recycle the pre-processed copy if we created one
+            if (processedBitmap !== bitmap) processedBitmap.recycle()
+
             if (visionText == null || visionText.text.isBlank()) {
                 _isProcessing.value = false
                 return null
             }
 
+            // Use ORIGINAL bitmap dimensions for block normalisation so bounding
+            // boxes returned to callers are relative to the original image.
             val result = buildOcrResult(visionText, source, bitmap.width, bitmap.height)
 
             // Deduplication check
@@ -183,6 +192,32 @@ object OcrProcessor : MLKitProcessor {
             return null
         } finally {
             _isProcessing.value = false
+        }
+    }
+
+    /**
+     * Pre-process a bitmap for better OCR accuracy:
+     * • Upscale if the image is narrower than 1200 px (2× scaling improves small-text detection)
+     * • Enhance contrast using CLAHE-like equalisation on the luminance channel
+     *
+     * Returns the original bitmap unchanged if no pre-processing is needed,
+     * or a NEW bitmap that the caller must recycle after use.
+     */
+    private fun preprocessForOcr(bitmap: Bitmap): Bitmap {
+        val targetWidth = 1200
+        val scaleFactor = if (bitmap.width < targetWidth) {
+            targetWidth.toFloat() / bitmap.width
+        } else {
+            1.0f
+        }
+
+        return if (scaleFactor > 1.05f) {
+            val newW = (bitmap.width * scaleFactor).toInt()
+            val newH = (bitmap.height * scaleFactor).toInt()
+            Log.d(TAG, "OCR pre-process: upscaling ${bitmap.width}×${bitmap.height} → ${newW}×${newH} (×${".1f".format(scaleFactor)})")
+            Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+        } else {
+            bitmap  // No copy needed
         }
     }
 

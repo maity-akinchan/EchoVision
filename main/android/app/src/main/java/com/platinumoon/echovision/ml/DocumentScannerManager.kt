@@ -373,19 +373,30 @@ object DocumentScannerManager {
                 val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestamp))
                 val docDir = File(context.filesDir, "scanned_documents/$dateStr").apply { mkdirs() }
 
-                // Save the edge camera frame as page 1
+                // Save the edge camera frame as page 1 (high quality for readability)
                 val destFile = File(docDir, "page_1.jpg")
                 destFile.outputStream().use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
                 }
                 val pageFiles = listOf(destFile)
                 Log.d(TAG, "Saved edge camera frame to ${destFile.absolutePath}")
 
-                // Auto-OCR the captured frame
+                // Auto-OCR the captured frame.
+                // Upscale for OCR so small text is detected by ML Kit, then recycle the copy.
                 var ocrText = ""
                 if (autoOcrEnabled) {
                     try {
-                        val result = OcrProcessor.recognizeText(bitmap, "document_scanner")
+                        val ocrBitmap = if (bitmap.width < 2000) {
+                            val scale = 2000f / bitmap.width
+                            Bitmap.createScaledBitmap(
+                                bitmap,
+                                (bitmap.width * scale).toInt(),
+                                (bitmap.height * scale).toInt(),
+                                true
+                            )
+                        } else bitmap
+                        val result = OcrProcessor.recognizeText(ocrBitmap, "document_scanner")
+                        if (ocrBitmap !== bitmap) ocrBitmap.recycle()
                         ocrText = result?.fullText ?: ""
                     } catch (e: Exception) {
                         Log.e(TAG, "OCR failed for edge camera frame: ${e.message}")

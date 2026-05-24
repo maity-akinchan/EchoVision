@@ -101,6 +101,8 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
     val standaloneMode    by PiConnectionManager.standaloneMode.collectAsState()
     // Inference mode
     val inferenceMode     by prefs.inferenceMode.collectAsState(initial = "mixed_smart")
+    // TWS Audio
+    val twsAudioEnabled   by prefs.twsAudioEnabled.collectAsState(initial = false)
 
     // ── Local UI state ─────────────────────────────────────────────────────
     var showForgetDlg   by remember { mutableStateOf(false) }
@@ -421,6 +423,24 @@ fun SettingsScreen(onForgetDevice: () -> Unit = {}) {
 
         // ── Device pairing ─────────────────────────────────────────────────
         SectionLabel("Device")
+        
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Use as Bluetooth Speaker", modifier = Modifier.semantics { contentDescription = "Toggle TWS Bluetooth speaker mode" })
+                Text("Route all phone audio to the glasses", style = MaterialTheme.typography.labelSmall, color = EchoTextMuted)
+            }
+            Switch(
+                checked = twsAudioEnabled,
+                onCheckedChange = { 
+                    scope.launch { prefs.set(PreferenceKeys.TWS_AUDIO_ENABLED, it) }
+                    PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"tws_audio_enabled":$it}}""")
+                },
+                modifier = Modifier.semantics { contentDescription = if (twsAudioEnabled) "Speaker mode enabled" else "Speaker mode disabled" }
+            )
+        }
+        
+        Spacer(Modifier.height(8.dp))
+        
         OutlinedButton(
             onClick = { showForgetDlg = true },
             modifier = Modifier.fillMaxWidth().height(52.dp)

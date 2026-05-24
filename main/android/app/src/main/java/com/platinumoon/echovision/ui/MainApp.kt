@@ -17,7 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.*
-import kotlinx.coroutines.*
+import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ui.logs.LogsScreen
 import com.platinumoon.echovision.ui.settings.SettingsScreen
@@ -63,6 +63,24 @@ fun MainApp() {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+
+    // Observe connection status directly in MainApp — the composable that
+    // owns navController — so navigation is never triggered from a callback
+    // that could fire before NavHost finishes its first composition frame.
+    val connStatus by PiConnectionManager.connectionStatus.collectAsState()
+
+    // THE definitive guard: both conditions must be true at the same time.
+    //  • connStatus == "Connected"  → BLE handshake complete
+    //  • currentRoute == "Pairing"  → NavHost IS fully composed; its graph IS
+    //                                  set (currentRoute is null until NavHost
+    //                                  attaches the first back-stack entry).
+    LaunchedEffect(connStatus, currentRoute) {
+        if (connStatus == "Connected" && currentRoute == "Pairing") {
+            navController.navigate("Status") {
+                popUpTo("Pairing") { inclusive = true }
+            }
+        }
+    }
 
     Scaffold(
         bottomBar = {
@@ -119,7 +137,6 @@ fun MainApp() {
                 composable("Logs")     { LogsScreen() }
                 composable("Settings") {
                     SettingsScreen(onForgetDevice = {
-                        // Navigate to pairing screen after forgetting
                         navController.navigate("Pairing") {
                             popUpTo(0) { inclusive = true }
                         }
@@ -129,20 +146,11 @@ fun MainApp() {
                 composable("Faces")     { FacesScreen() }
                 composable("Documents") { DocumentsScreen() }
                 composable("Pairing")  {
-                    val scope = rememberCoroutineScope()
-                    PairingScreen(onPaired = {
-                        scope.launch {
-                            // Wait until NavController has initialized its first destination.
-                            // currentDestination is non-null once the graph is active — unlike
-                            // navController.graph which throws before the graph is set.
-                            while (navController.currentDestination == null) {
-                                delay(30)
-                            }
-                            navController.navigate("Status") {
-                                popUpTo("Pairing") { inclusive = true }
-                            }
-                        }
-                    })
+                    // onPaired is intentionally a no-op: navigation is driven
+                    // by the LaunchedEffect above that observes connStatus AND
+                    // currentRoute together, guaranteeing the NavHost graph is
+                    // fully set before navigate() is ever called.
+                    PairingScreen(onPaired = {})
                 }
             }
         }

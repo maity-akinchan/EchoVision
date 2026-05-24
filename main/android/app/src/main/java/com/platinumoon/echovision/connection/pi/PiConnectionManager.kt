@@ -50,6 +50,8 @@ object PiConnectionManager {
     private var lastDetectionSpeechMs = 0L
     private var lastDetectionSpeech = ""
     private var lastScanTime = 0L
+    /** Latest environment detection JSON from Pi — threaded into unified pipeline frame processing. */
+    private var latestPiDetectionsJson: String? = null
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
@@ -287,8 +289,11 @@ object PiConnectionManager {
             when (data[0]) {
                 '1'.code.toByte() -> {
                     // V2: Route to unified pipeline (handles face + OCR + context)
+                    // Capture snapshot of latest detections so the frame processor
+                    // has person-detection context for face recognition routing.
+                    val detectionsSnapshot = latestPiDetectionsJson
                     p2pManager?.startUnifiedReceiver { bitmap, frameType ->
-                        unifiedProcessor?.processFrame(bitmap, frameType)
+                        unifiedProcessor?.processFrame(bitmap, frameType, detectionsSnapshot)
                     }
                 }
                 '2'.code.toByte(), '3'.code.toByte() -> {
@@ -397,6 +402,10 @@ object PiConnectionManager {
                             val dets = json.optJSONArray("detections")
                             if (dets != null && dets.length() > 0) {
                                 val detsJson = dets.toString()
+
+                                // Cache for unified pipeline — trigger '1' fires right after this
+                                // message, so the frame processor picks up person-detection context.
+                                latestPiDetectionsJson = detsJson
 
                                 // Store detection events in EnvironmentContextRepository for recent voice query context
                                 val list = mutableListOf<Map<String, Any>>()

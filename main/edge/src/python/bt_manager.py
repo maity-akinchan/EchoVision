@@ -133,6 +133,23 @@ class BTManager:
 
         btctl("power on", "discoverable yes", "pairable yes",
               "system-alias EchoVision")
+              
+        # Apply TWS Audio setting if enabled
+        try:
+            import json
+            tws = False
+            sf = os.path.expanduser("~/.config/echovision/settings.json")
+            if os.path.exists(sf):
+                with open(sf) as f:
+                    tws = json.load(f).get("tws_audio_enabled", False)
+            if tws:
+                subprocess.run(["sudo", "hciconfig", "hci0", "class", "0x240404"], check=False)
+                log.info("Set BT class to 0x240404 (TWS Audio mode)")
+            else:
+                subprocess.run(["sudo", "hciconfig", "hci0", "class", "0x000000"], check=False)
+        except Exception as e:
+            log.warning(f"Failed to read/apply TWS setting: {e}")
+            
         log.info("Bluetooth powered on, discoverable, pairable")
 
     # ── Event monitor ──────────────────────────────────────────────────────────

@@ -31,6 +31,7 @@ object PreferenceKeys {
     val GEMINI_IMAGE_ENABLED  = booleanPreferencesKey("gemini_image_enabled")
     val LOCAL_LLM_ENABLED     = booleanPreferencesKey("local_llm_enabled")
     val VERBOSE_LOGGING       = booleanPreferencesKey("verbose_logging")
+    val TWS_AUDIO_ENABLED     = booleanPreferencesKey("tws_audio_enabled")
     /** When true the ReinforcementEngine auto-tunes face recognition parameters. */
     val REINFORCEMENT_ENGINE_ENABLED = booleanPreferencesKey("reinforcement_engine_enabled")
     // ── OCR / Document Scanner ────────────────────────────────────────────
@@ -95,6 +96,7 @@ class PreferencesManager(private val context: Context) {
     val geminiImageEnabled: Flow<Boolean> = observe(PreferenceKeys.GEMINI_IMAGE_ENABLED, false)
     val localLlmEnabled: Flow<Boolean>    = observe(PreferenceKeys.LOCAL_LLM_ENABLED, true)
     val verboseLogging: Flow<Boolean>     = observe(PreferenceKeys.VERBOSE_LOGGING, false)
+    val twsAudioEnabled: Flow<Boolean>    = observe(PreferenceKeys.TWS_AUDIO_ENABLED, false)
     val reinforcementEngineEnabled: Flow<Boolean> = observe(PreferenceKeys.REINFORCEMENT_ENGINE_ENABLED, false)
 
     // ── OCR / Document Scanner ────────────────────────────────────────────
@@ -142,6 +144,7 @@ class PreferencesManager(private val context: Context) {
             (data["inference_model"] as? String)?.let { prefs[PreferenceKeys.INFERENCE_MODEL] = it }
             (data["language"] as? String)?.let { prefs[PreferenceKeys.LANGUAGE] = it }
             (data["inference_running"] as? Boolean)?.let { prefs[PreferenceKeys.EDGE_INFERENCE_ENABLED] = it }
+            (data["tws_audio_enabled"] as? Boolean)?.let { prefs[PreferenceKeys.TWS_AUDIO_ENABLED] = it }
         }
     }
 
