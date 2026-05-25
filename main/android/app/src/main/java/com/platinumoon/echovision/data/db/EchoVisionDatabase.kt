@@ -90,6 +90,9 @@ interface FaceDao {
     @Query("SELECT * FROM faces WHERE id = :id")
     suspend fun getById(id: Long): FaceEntry?
 
+    @Query("SELECT * FROM faces WHERE userLabel IS NULL ORDER BY lastSeen DESC LIMIT 1")
+    suspend fun getMostRecentUnnamedFace(): FaceEntry?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(face: FaceEntry): Long
 

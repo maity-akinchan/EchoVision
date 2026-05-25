@@ -204,7 +204,7 @@ object OcrProcessor : MLKitProcessor {
      * or a NEW bitmap that the caller must recycle after use.
      */
     private fun preprocessForOcr(bitmap: Bitmap): Bitmap {
-        val targetWidth = 1200
+        val targetWidth = 1600
         val scaleFactor = if (bitmap.width < targetWidth) {
             targetWidth.toFloat() / bitmap.width
         } else {

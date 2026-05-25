@@ -5,7 +5,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.juul.kable.*
@@ -45,8 +48,8 @@ object PiConnectionManager {
     private var p2pManager: P2pManager? = null
     var faceEngine: FaceRecognitionEngine? = null
     private var reinforcementEngine: com.platinumoon.echovision.ml.ReinforcementEngine? = null
-    private var unifiedProcessor: UnifiedFrameProcessor? = null
-    private var faceRepository: FaceRepository? = null
+    var unifiedProcessor: UnifiedFrameProcessor? = null
+    var faceRepository: FaceRepository? = null
     private var lastDetectionSpeechMs = 0L
     private var lastDetectionSpeech = ""
     private var lastScanTime = 0L
@@ -57,6 +60,10 @@ object PiConnectionManager {
     private val writeMutex = Mutex()
     private var connectionJob: Job? = null
     private val connectionMutex = Mutex()
+    
+    private var streamServerJob: Job? = null
+    private val _lastLiveBitmap = MutableStateFlow<Bitmap?>(null)
+    val lastLiveBitmap: StateFlow<Bitmap?> = _lastLiveBitmap.asStateFlow()
 
     private val _logs             = MutableStateFlow<List<String>>(emptyList())
     private val _connectionStatus = MutableStateFlow("Disconnected")
@@ -237,15 +244,17 @@ object PiConnectionManager {
                                     put("language", lang)
                                 }.toString())
 
-                                // Send local IP address for streaming fallback
+                                // Send local IP address for streaming fallback and override inference model
                                 val ip = getLocalIpAddress()
-                                if (ip != null) {
-                                    Log.i(TAG, "Sending local IP to Pi: $ip")
-                                    sendCommand(JSONObject().apply {
-                                        put("action", "update_settings")
-                                        put("data", JSONObject().put("stream_host", ip))
-                                    }.toString())
-                                }
+                                sendCommand(JSONObject().apply {
+                                    put("action", "update_settings")
+                                    val dataObj = JSONObject()
+                                    if (ip != null) {
+                                        dataObj.put("stream_host", ip)
+                                    }
+                                    dataObj.put("inference_model", "gpt2_64-8bits")
+                                    put("data", dataObj)
+                                }.toString())
 
                                 if (prefs.edgeInferenceEnabled.firstOrNull() != false) {
                                     startEngines()
@@ -490,7 +499,7 @@ object PiConnectionManager {
             if (!edgeEnabled && !_standaloneMode.value) {
                 // Trigger '2' captures a high-res frame on the Pi and sends it via TCP
                 Log.d(TAG, "Polling frame for Voice Agent (Edge Inference is OFF)")
-                sendAction("trigger", "2")
+                sendCommand(JSONObject().apply { put("action", "trigger"); put("value", "2") }.toString())
                 // Let UnifiedFrameProcessor handle the description
                 delay(2000) // Wait for frame to arrive
                 unifiedProcessor?.onAutoAgentTick()
@@ -623,11 +632,23 @@ object PiConnectionManager {
     }
 
     fun setLiveStreamMode(enabled: Boolean) {
-        if (enabled && _enginesRunning.value != "true" && _enginesRunning.value != "starting") {
+        val prefs = PreferencesManager.getInstance(appContext ?: return)
+        val mode = runBlocking { prefs.inferenceMode.first() }
+        val isEdgeInference = (mode == "mixed_inference")
+        val isFullAndroidInference = (mode == "full_android_inference")
+
+        if (enabled && isEdgeInference && _enginesRunning.value != "true" && _enginesRunning.value != "starting") {
             startEngines()
         }
+        
+        if (enabled) {
+            startBackgroundStreamServer(isFullAndroidInference)
+        } else {
+            stopBackgroundStreamServer()
+        }
+
         val data = JSONObject().apply {
-            put("inference_running", true)
+            put("inference_running", isEdgeInference)
             put("live_stream", enabled)
             if (enabled) {
                 getLocalIpAddress()?.let { put("stream_host", it) }
@@ -639,6 +660,54 @@ object PiConnectionManager {
             put("data", data)
         }.toString())
         _activeFeature.value = if (enabled) "Hub Inference (Live)" else "Edge Inference"
+    }
+
+    private fun startBackgroundStreamServer(isFullAndroidInference: Boolean) {
+        if (streamServerJob?.isActive == true) return
+        streamServerJob = scope.launch {
+            try {
+                java.net.ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress("0.0.0.0", 8989))
+                    soTimeout = 0
+                }.use { server ->
+                    while (isActive) {
+                        try {
+                            val socket = server.accept()
+                            socket.use { sock ->
+                                val input = java.io.DataInputStream(sock.getInputStream())
+                                while (isActive) {
+                                    val len = input.readInt()
+                                    if (len <= 0 || len > 5_000_000) continue
+                                    val buf = ByteArray(len)
+                                    input.readFully(buf)
+                                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(buf, 0, len)
+                                    if (bitmap != null) {
+                                        _lastLiveBitmap.value = bitmap
+                                        // Forward to unified processor for Gemini/ML-Kit
+                                        unifiedProcessor?.processFrame(bitmap, "live_stream")
+                                        if (isFullAndroidInference) {
+                                            unifiedProcessor?.onAutoAgentTick()
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Background stream disconnected: ${e.message}")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Background stream server failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun stopBackgroundStreamServer() {
+        streamServerJob?.cancel()
+        streamServerJob = null
+        _lastLiveBitmap.value?.recycle()
+        _lastLiveBitmap.value = null
     }
 
     private fun announceDetections(detectionsJson: String) {

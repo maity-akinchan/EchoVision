@@ -591,6 +591,7 @@ class FaceRecognitionEngine(
      */
     suspend fun processForUnifiedPipeline(
         bitmap: Bitmap,
+        frameType: String = "full_frame",
         direction: String = "center"
     ): FaceResult? {
         val tfl = tflite ?: return null
@@ -631,12 +632,14 @@ class FaceRecognitionEngine(
                 if (faces.isNotEmpty()) usedBitmap = bitmap
             }
 
-            val result: FaceResult?
+            var result: FaceResult? = null
 
             if (faces.isNotEmpty()) {
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
                 val box = face.boundingBox
-                val currentMin = reinforcementEngine?.minFaceSize ?: minFaceSize
+                // If it's a person_crop, it's already tightly cropped from the Pi, so the face might be small relative to the original frame.
+                // We shouldn't strictly enforce minFaceSize for person crops, or we can use a very small minimum.
+                val currentMin = if (frameType == "person_crop") 20 else (reinforcementEngine?.minFaceSize ?: minFaceSize)
                 if (box.width() < currentMin || box.height() < currentMin) {
                     result = null
                 } else {
@@ -687,13 +690,13 @@ class FaceRecognitionEngine(
                         if (faceCrop !== usedBitmap && faceCrop !== bitmap) faceCrop.recycle()
                     }
                 }
-            } else {
+            } else if (frameType == "person_crop") {
                 // Pass 4: Blind embedding on top 45%
                 val blindH = (h * 0.45).toInt().coerceAtLeast(32)
                 val blindCrop = Bitmap.createBitmap(bitmap, 0, 0, w, blindH.coerceAtMost(h))
                 val emb = getEmbedding(blindCrop)
-                blindCrop.recycle()
                 if (emb == null) {
+                    blindCrop.recycle()
                     result = null
                 } else {
                     val legacyIdentity = recognizeFace(emb)
@@ -721,10 +724,12 @@ class FaceRecognitionEngine(
                                 identity = "Unrecognized",
                                 isRecognized = false,
                                 direction = direction,
-                                embedding = emb
+                                embedding = emb,
+                                faceBitmap = Bitmap.createScaledBitmap(blindCrop, 160, 160, true)
                             )
                         }
                     }
+                    blindCrop.recycle()
                 }
             }
 

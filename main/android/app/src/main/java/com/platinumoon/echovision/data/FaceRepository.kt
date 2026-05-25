@@ -143,6 +143,10 @@ class FaceRepository(private val context: Context) {
         Log.i(TAG, "Named face id=$id as '$name'")
     }
 
+    suspend fun getMostRecentUnnamedFace(): FaceEntry? {
+        return faceDao.getMostRecentUnnamedFace()
+    }
+
     // ── Delete ────────────────────────────────────────────────────────────────
 
     suspend fun delete(id: Long) {

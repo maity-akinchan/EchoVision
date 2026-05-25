@@ -25,8 +25,14 @@ class VoiceAgentManager(
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var audioTrack: AudioTrack? = null
 
+    private var isPaused = false
+
     init {
         initAudioTrack()
+        scope.launch(Dispatchers.Main) {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            speechRecognizer?.setRecognitionListener(this@VoiceAgentManager)
+        }
     }
 
     private fun initAudioTrack() {
@@ -55,6 +61,7 @@ class VoiceAgentManager(
     }
 
     fun startListening() {
+        if (isPaused) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             Log.e(TAG, "Speech Recognition not available")
             return
@@ -77,7 +84,6 @@ class VoiceAgentManager(
                 isListening = true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start listening: ${e.message}")
-                restartListeningDelayed()
             }
         }
     }
@@ -85,18 +91,23 @@ class VoiceAgentManager(
     fun stopListening() {
         scope.launch(Dispatchers.Main) {
             isListening = false
-            speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
+            try {
+                speechRecognizer?.stopListening()
+            } catch (e: Exception) {
+                Log.e(TAG, "stopListening error: ${e.message}")
+            }
         }
     }
 
-    private fun restartListeningDelayed() {
-        if (!isListening) return
-        scope.launch(Dispatchers.Main) {
-            delay(500)
-            startListening()
-        }
+    fun pauseListening() {
+        isPaused = true
+        stopListening()
+    }
+
+    fun resumeListening() {
+        isPaused = false
+        // We do NOT automatically restart listening in manual mode.
+        // We only reset the pause flag so manual triggers work again.
     }
 
     override fun onReadyForSpeech(params: Bundle?) {}
@@ -119,7 +130,7 @@ class VoiceAgentManager(
             else -> "Unknown error"
         }
         // Log.d(TAG, "Speech error: $errorMsg")
-        restartListeningDelayed()
+        // No automatic restart on error
     }
 
     override fun onResults(results: Bundle?) {
@@ -127,7 +138,6 @@ class VoiceAgentManager(
         if (!matches.isNullOrEmpty()) {
             processSpeech(matches[0])
         }
-        restartListeningDelayed()
     }
 
     override fun onPartialResults(partialResults: Bundle?) {
@@ -145,46 +155,33 @@ class VoiceAgentManager(
     override fun onEvent(eventType: Int, params: Bundle?) {}
 
     private fun processSpeech(text: String) {
-        val lowerText = text.lowercase()
-        val wakeWord1 = "hey echovision"
-        val wakeWord2 = "hey echo vision"
-        
-        var command = ""
-        if (lowerText.contains(wakeWord1)) {
-            command = lowerText.substringAfter(wakeWord1).trim()
-        } else if (lowerText.contains(wakeWord2)) {
-            command = lowerText.substringAfter(wakeWord2).trim()
-        }
-
+        val command = text.trim()
         if (command.isNotEmpty()) {
             Log.i(TAG, "Command detected: $command")
             onCommandDetected(command)
-        } else if (lowerText.contains(wakeWord1) || lowerText.contains(wakeWord2)) {
-            Log.i(TAG, "Wake word detected, but no command")
-            // Empty command, maybe just "what am I looking at"
-            onCommandDetected("What is in front of me?")
         }
     }
 
     /**
      * Plays Base64 PCM audio data from Gemini directly through the AudioTrack.
      */
-    fun playGeminiAudio(base64Pcm: String) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                val pcmData = Base64.decode(base64Pcm, Base64.DEFAULT)
-                audioTrack?.play()
-                audioTrack?.write(pcmData, 0, pcmData.size)
-                audioTrack?.stop()
-                // Restart listening after speech ends
-            } catch (e: Exception) {
-                Log.e(TAG, "Audio playback error: ${e.message}")
-            }
+    suspend fun playGeminiAudio(base64Pcm: String) = withContext(Dispatchers.IO) {
+        try {
+            val pcmData = Base64.decode(base64Pcm, Base64.DEFAULT)
+            audioTrack?.play()
+            audioTrack?.write(pcmData, 0, pcmData.size)
+            audioTrack?.stop()
+        } catch (e: Exception) {
+            Log.e(TAG, "Audio playback error: ${e.message}")
         }
     }
 
     fun shutdown() {
         stopListening()
+        scope.launch(Dispatchers.Main) {
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+        }
         audioTrack?.release()
         audioTrack = null
         scope.cancel()

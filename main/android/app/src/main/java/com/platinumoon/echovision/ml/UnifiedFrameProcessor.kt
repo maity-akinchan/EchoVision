@@ -160,7 +160,7 @@ class UnifiedFrameProcessor(
         piDetections: String?
     ): UnifiedFrameResult {
         val faceDeferred: Deferred<FaceResult?>? = if (shouldRunFace(frameNum, frameType, piDetections)) {
-            scope.async { runFaceRecognition(bitmap) }
+            scope.async { runFaceRecognition(bitmap, frameType) }
         } else null
 
         val ocrDeferred: Deferred<OcrResult?>? = if (shouldRunOcr(frameNum, frameType)) {
@@ -207,9 +207,9 @@ class UnifiedFrameProcessor(
 
     // ── Face Recognition ──────────────────────────────────────────────────────
 
-    private suspend fun runFaceRecognition(bitmap: Bitmap): FaceResult? {
+    private suspend fun runFaceRecognition(bitmap: Bitmap, frameType: String): FaceResult? {
         return try {
-            faceEngine?.processForUnifiedPipeline(bitmap)
+            faceEngine?.processForUnifiedPipeline(bitmap, frameType)
         } catch (e: Exception) {
             Log.e(TAG, "Face recognition error: ${e.message}")
             null
@@ -377,7 +377,12 @@ class UnifiedFrameProcessor(
 
     // ── Voice Agent / Voice Commands ──────────────────────────────────────────
 
+    fun triggerVoiceAgent() {
+        voiceAgent.startListening()
+    }
+
     private fun handleVoiceCommand(command: String) {
+        voiceAgent.pauseListening()
         val bitmapCopy = lastAgentFrame?.copy(Bitmap.Config.ARGB_8888, false)
         val contextWindow = GeminiProcessor.ContextWindow(
             recentDetections = EnvironmentContextRepository.getRecentEvents(30).flatMap { it.detections },
@@ -389,41 +394,44 @@ class UnifiedFrameProcessor(
         )
 
         scope.launch {
-            val prefs = com.platinumoon.echovision.data.prefs.PreferencesManager.getInstance(context)
-            val apiKey = prefs.getGeminiApiKey() ?: return@launch
+            try {
+                val prefs = com.platinumoon.echovision.data.prefs.PreferencesManager.getInstance(context)
+                val apiKey = prefs.getGeminiApiKey() ?: return@launch
 
-            val response = GeminiProcessor.callGeminiVoiceAgent(
-                apiKey = apiKey,
-                userPrompt = command,
-                bitmap = bitmapCopy,
-                contextWindow = contextWindow,
-                context = context
-            )
+                val response = GeminiProcessor.callGeminiVoiceAgent(
+                    apiKey = apiKey,
+                    userPrompt = command,
+                    bitmap = bitmapCopy,
+                    contextWindow = contextWindow,
+                    context = context
+                )
 
-            bitmapCopy?.recycle()
+                if (response != null) {
+                    // Play audio if provided
+                    if (!response.audioBase64.isNullOrEmpty()) {
+                        voiceAgent.playGeminiAudio(response.audioBase64)
+                    } else if (!response.text.isNullOrEmpty()) {
+                        // Fallback to text TTS
+                        onTtsOutput(response.text)
+                    }
 
-            if (response != null) {
-                // Play audio if provided
-                if (!response.audioBase64.isNullOrEmpty()) {
-                    voiceAgent.playGeminiAudio(response.audioBase64)
-                } else if (!response.text.isNullOrEmpty()) {
-                    // Fallback to text TTS
-                    onTtsOutput(response.text)
+                    // Execute tool calls if any
+                    if (response.functionName == "set_inference_speed" && response.functionArgs != null) {
+                        val delay = response.functionArgs.optDouble("delay", 0.05).toFloat()
+                        prefs.set(com.platinumoon.echovision.data.prefs.PreferenceKeys.INFERENCE_DELAY, delay)
+                        com.platinumoon.echovision.connection.pi.PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_delay":$delay}}""")
+                        // Synthesize confirmation
+                        if (response.audioBase64.isNullOrEmpty()) onTtsOutput("Inference speed adjusted.")
+                    } else if (response.functionName == "toggle_edge_inference" && response.functionArgs != null) {
+                        val enabled = response.functionArgs.optBoolean("enabled", true)
+                        prefs.set(com.platinumoon.echovision.data.prefs.PreferenceKeys.EDGE_INFERENCE_ENABLED, enabled)
+                        com.platinumoon.echovision.connection.pi.PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_running":$enabled}}""")
+                        if (response.audioBase64.isNullOrEmpty()) onTtsOutput("Edge inference " + if (enabled) "enabled" else "disabled")
+                    }
                 }
-
-                // Execute tool calls if any
-                if (response.functionName == "set_inference_speed" && response.functionArgs != null) {
-                    val delay = response.functionArgs.optDouble("delay", 0.05).toFloat()
-                    prefs.set(com.platinumoon.echovision.data.prefs.PreferenceKeys.INFERENCE_DELAY, delay)
-                    com.platinumoon.echovision.connection.pi.PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_delay":$delay}}""")
-                    // Synthesize confirmation
-                    if (response.audioBase64.isNullOrEmpty()) onTtsOutput("Inference speed adjusted.")
-                } else if (response.functionName == "toggle_edge_inference" && response.functionArgs != null) {
-                    val enabled = response.functionArgs.optBoolean("enabled", true)
-                    prefs.set(com.platinumoon.echovision.data.prefs.PreferenceKeys.EDGE_INFERENCE_ENABLED, enabled)
-                    com.platinumoon.echovision.connection.pi.PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_running":$enabled}}""")
-                    if (response.audioBase64.isNullOrEmpty()) onTtsOutput("Edge inference " + if (enabled) "enabled" else "disabled")
-                }
+            } finally {
+                bitmapCopy?.recycle()
+                voiceAgent.resumeListening()
             }
         }
     }

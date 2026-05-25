@@ -27,6 +27,7 @@ import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.ml.LocalLlmProcessor
 import com.platinumoon.echovision.ui.theme.*
 import org.json.JSONObject
+import kotlinx.coroutines.launch
 
 @Composable
 fun StatusScreen() {
@@ -487,12 +488,19 @@ fun StatusScreen() {
         }
 
         // Feature 2: Face registration with null check
+        val scope = rememberCoroutineScope()
+        var faceToName by remember { mutableStateOf<com.platinumoon.echovision.data.db.FaceEntry?>(null) }
+        
         Button(
             onClick = {
-                if (PiConnectionManager.faceEngine?.lastUnrecognizedEmbedding != null) {
-                    showRegisterDialog = true
-                } else {
-                    snackbarMessage = "No unrecognized face in memory yet"
+                scope.launch {
+                    val face = PiConnectionManager.faceRepository?.getMostRecentUnnamedFace()
+                    if (face != null) {
+                        faceToName = face
+                        showRegisterDialog = true
+                    } else {
+                        snackbarMessage = "No unrecognized face in memory yet"
+                    }
                 }
             },
             modifier = Modifier.fillMaxWidth()
@@ -546,9 +554,15 @@ fun StatusScreen() {
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            if (newFaceName.isNotBlank()) {
-                                val success = PiConnectionManager.faceEngine?.registerLastFace(newFaceName.trim()) ?: false
-                                snackbarMessage = if (success) "\"${newFaceName.trim()}\" registered" else "Registration failed"
+                            if (newFaceName.isNotBlank() && faceToName != null) {
+                                scope.launch {
+                                    try {
+                                        PiConnectionManager.faceRepository?.setUserLabel(faceToName!!.id, newFaceName.trim())
+                                        snackbarMessage = "\"${newFaceName.trim()}\" registered"
+                                    } catch (e: Exception) {
+                                        snackbarMessage = "Registration failed"
+                                    }
+                                }
                             }
                             showRegisterDialog = false
                             newFaceName = ""

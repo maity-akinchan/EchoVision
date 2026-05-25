@@ -20,6 +20,7 @@ import androidx.navigation.compose.*
 import com.platinumoon.echovision.connection.pi.PiConnectionManager
 import com.platinumoon.echovision.data.prefs.PreferencesManager
 import com.platinumoon.echovision.ui.logs.LogsScreen
+import com.platinumoon.echovision.ui.settings.AdvancedSettingsScreen
 import com.platinumoon.echovision.ui.settings.SettingsScreen
 import com.platinumoon.echovision.ui.livestream.LiveStreamScreen
 import com.platinumoon.echovision.ui.status.StatusScreen
@@ -83,6 +84,19 @@ fun MainApp() {
     }
 
     Scaffold(
+        floatingActionButton = {
+            if (currentRoute != "Pairing") {
+                FloatingActionButton(
+                    onClick = {
+                        com.platinumoon.echovision.connection.pi.PiConnectionManager.unifiedProcessor?.triggerVoiceAgent()
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = "Trigger Voice Agent")
+                }
+            }
+        },
         bottomBar = {
             if (currentRoute != "Pairing") {
                 NavigationBar(
@@ -136,11 +150,24 @@ fun MainApp() {
                 composable("Status")   { StatusScreen() }
                 composable("Logs")     { LogsScreen() }
                 composable("Settings") {
-                    SettingsScreen(onForgetDevice = {
-                        navController.navigate("Pairing") {
-                            popUpTo(0) { inclusive = true }
+                    SettingsScreen(
+                        onNavigateToAdvanced = { navController.navigate("AdvancedSettings") },
+                        onForgetDevice = {
+                            navController.navigate("Pairing") {
+                                popUpTo(0) { inclusive = true }
+                            }
                         }
-                    })
+                    )
+                }
+                composable("AdvancedSettings") {
+                    AdvancedSettingsScreen(
+                        onBack = { navController.popBackStack() },
+                        onForgetDevice = {
+                            navController.navigate("Pairing") {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    )
                 }
                 composable("Live")      { LiveStreamScreen() }
                 composable("Faces")     { FacesScreen() }

@@ -897,7 +897,10 @@ class InferenceEngine:
         is_running = self.settings.get("inference_running", True)
         if not is_running or not self.interpreter:
             if not is_running:
-                log.debug("Inference paused via settings")
+                # Still sleep a tiny bit to prevent CPU pegging if live stream is off
+                time.sleep(0.05)
+                # DO NOT return here if we want the loop to continue at high speed for live stream
+                return
             if not self.interpreter:
                 now = time.time()
                 if now - getattr(self, '_last_interp_err', 0) > 10.0:

@@ -63,7 +63,8 @@ fun FacesScreen() {
     var showRegisterDialog by remember { mutableStateOf(false) }
     var newFaceName by remember { mutableStateOf("") }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
-
+    var faceToName by remember { mutableStateOf<FaceEntry?>(null) }
+    val faceRepo = PiConnectionManager.faceRepository
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -111,10 +112,14 @@ fun FacesScreen() {
         // Legacy register button
         Button(
             onClick = {
-                if (faceEngine?.lastUnrecognizedEmbedding != null) {
-                    showRegisterDialog = true
-                } else {
-                    snackbarMessage = "No unrecognized face in memory yet"
+                coroutineScope.launch {
+                    val face = faceRepo?.getMostRecentUnnamedFace()
+                    if (face != null) {
+                        faceToName = face
+                        showRegisterDialog = true
+                    } else {
+                        snackbarMessage = "No unrecognized face in memory yet"
+                    }
                 }
             },
             modifier = Modifier
@@ -442,13 +447,14 @@ fun FacesScreen() {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (newFaceName.isNotBlank()) {
-                            val success = faceEngine?.registerLastFace(newFaceName.trim()) ?: false
-                            if (success) {
-                                legacyFaces = faceEngine?.listRegisteredFaces() ?: emptyList()
-                                snackbarMessage = "\"${newFaceName.trim()}\" registered"
-                            } else {
-                                snackbarMessage = "Registration failed — no embedding available"
+                        if (newFaceName.isNotBlank() && faceToName != null) {
+                            coroutineScope.launch {
+                                try {
+                                    faceRepo?.setUserLabel(faceToName!!.id, newFaceName.trim())
+                                    snackbarMessage = "\"${newFaceName.trim()}\" registered"
+                                } catch (e: Exception) {
+                                    snackbarMessage = "Registration failed"
+                                }
                             }
                         }
                         showRegisterDialog = false
