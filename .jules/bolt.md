@@ -1,0 +1,3 @@
+## 2026-06-01 - Motion Pipeline & SSIM Optimization
+**Learning:** Performing `cv2.cvtColor` on high-resolution frames before resizing is a significant bottleneck. Reordering to resize first reduces the pixel count for color conversion by over 100x (for 720p to 160x90). In `_ssim`, `float64` and exponentiation (`**2`) are notably slower on ARM edge CPUs compared to `float32` and direct multiplication.
+**Action:** Always downscale frames to the minimum required resolution before applying color space conversions or complex filters. Use `float32` for mathematical similarity operations on edge devices.
