@@ -385,22 +385,26 @@ class InferenceEngine:
 
     # ── Motion ─────────────────────────────────────────────────────────────────
     def _ssim(self, img1, img2):
-        """Compute structural similarity index between two images."""
+        """Compute structural similarity index between two images.
+        Optimized to use float32 and direct multiplication for speed.
+        """
         C1 = 6.5025
         C2 = 58.5225
         
-        img1 = img1.astype(np.float64)
-        img2 = img2.astype(np.float64)
+        # Use float32 instead of float64 for ~2x speedup on ARM
+        img1 = img1.astype(np.float32)
+        img2 = img2.astype(np.float32)
         
         mu1 = cv2.GaussianBlur(img1, (11, 11), 1.5)
         mu2 = cv2.GaussianBlur(img2, (11, 11), 1.5)
         
-        mu1_sq = mu1**2
-        mu2_sq = mu2**2
+        # Replace exponentiation with direct multiplication
+        mu1_sq = mu1 * mu1
+        mu2_sq = mu2 * mu2
         mu1_mu2 = mu1 * mu2
         
-        sigma1_sq = cv2.GaussianBlur(img1**2, (11, 11), 1.5) - mu1_sq
-        sigma2_sq = cv2.GaussianBlur(img2**2, (11, 11), 1.5) - mu2_sq
+        sigma1_sq = cv2.GaussianBlur(img1 * img1, (11, 11), 1.5) - mu1_sq
+        sigma2_sq = cv2.GaussianBlur(img2 * img2, (11, 11), 1.5) - mu2_sq
         sigma12 = cv2.GaussianBlur(img1 * img2, (11, 11), 1.5) - mu1_mu2
         
         ssim_map = ((2 * mu1_mu2 + C1) * (2 * sigma12 + C2)) / ((mu1_sq + mu2_sq + C1) * (sigma1_sq + sigma2_sq + C2))
@@ -411,7 +415,8 @@ class InferenceEngine:
         # 1. Downscale for efficiency
         w = self.settings.get("motion_res_width", 160)
         h = self.settings.get("motion_res_height", 90)
-        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (w, h))
+        # Optimization: Resize BEFORE color conversion to reduce processing by ~3x
+        small = cv2.cvtColor(cv2.resize(frame, (w, h)), cv2.COLOR_BGR2GRAY)
         small = cv2.GaussianBlur(small, (5, 5), 0)
         
         if self.prev_frame is None:

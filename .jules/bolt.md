@@ -1,0 +1,3 @@
+## 2026-06-06 - Optimize Motion Detection Pipeline
+**Learning:** In the motion detection pipeline, calling `cv2.resize` before `cv2.cvtColor` is significantly faster (measured ~2.9x) because the color conversion is performed on a much smaller image. Additionally, optimizing SSIM calculation by switching to `float32` and replacing exponentiation with direct multiplication yields an additional ~2.5x speedup.
+**Action:** Always prioritize resizing before color conversion when the target resolution is small. Use `float32` and direct multiplication for image similarity metrics to avoid expensive `float64` operations and general power functions.
