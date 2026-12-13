@@ -15,6 +15,7 @@ Deps (ALL zero compilation):
   cryptography   — pre-built aarch64 wheel (for HMAC secret verification)
 """
 import settings_store
+from ble_protocol import Decoder, packets, update_checkout
 import argparse, asyncio, json, logging, os, subprocess, threading, time
 from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions
 from cryptography.hazmat.primitives import hmac as crypto_hmac, hashes
@@ -27,7 +28,7 @@ SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
 TX_UUID      = "0000ffe1-0000-1000-8000-00805f9b34fb"
 RX_UUID      = "0000ffe2-0000-1000-8000-00805f9b34fb"
 TRIGGER_UUID = "0000ffe3-0000-1000-8000-00805f9b34fb"
-EDGE_VERSION = "2.1.0"
+EDGE_VERSION = "2.2.0"
 BT_FORGET_TRIGGER = "/tmp/echovision/bt_forget.trigger"
 BT_RESET_TRIGGER  = "/tmp/echovision/bt_reset.trigger"
 
@@ -53,6 +54,9 @@ class BLEServer:
 
         self.connected = False
         self.server = None
+        self.decoder = Decoder()
+        self.updating = False
+        self.outgoing = asyncio.Queue(maxsize=32)
         self._ble_mac = None  # MAC of currently connected Android device
         
         # Rate limiting state
@@ -70,7 +74,7 @@ class BLEServer:
 
         # Pipe write ends (open with O_RDWR to avoid blocking if no reader is ready yet)
         # Then wrap in a standard file object for writing.
-        self._cmd_w = os.fdopen(os.open(a.commands, os.O_RDWR), "w")
+        self._cmd_w = os.fdopen(os.open(a.commands, os.O_RDWR | os.O_NONBLOCK), "w")
         self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
 
 
@@ -99,11 +103,43 @@ class BLEServer:
 
     # ── BLE notify ─────────────────────────────────────────────────────────────
     def _notify(self, uuid, payload: str):
+        def enqueue():
+            if self.outgoing.full():
+                log.warning("BLE queue full, dropping notification")
+                return
+            if self.outgoing.qsize() >= 4 and '"environment"' in payload:
+                return
+            self.outgoing.put_nowait((uuid, payload.encode()))
+        self._loop.call_soon_threadsafe(enqueue)
+
+    async def _transmit(self):
+        while True:
+            uuid, data = await self.outgoing.get()
+            try:
+                for packet in packets(data):
+                    self.server.get_characteristic(uuid).value = bytearray(packet)
+                    self.server.update_value(SERVICE_UUID, uuid)
+                    await asyncio.sleep(0.012)
+            except Exception:
+                log.exception("BLE notification failed")
+            finally:
+                self.outgoing.task_done()
+
+    async def _update(self):
+        def progress(output, status="pulling"):
+            self._notify(TX_UUID, json.dumps(dict(type="git_pull_status", status=status, output=output)))
         try:
-            self.server.get_characteristic(uuid).value = payload.encode()
-            self.server.update_value(SERVICE_UUID, uuid)
-        except Exception as e:
-            log.debug(f"notify failed: {e}")
+            changed = await asyncio.to_thread(update_checkout, os.path.dirname(__file__), progress)
+            progress("Restarting updated service" if changed else "Already current", "done")
+            if changed:
+                await asyncio.sleep(0.5)
+                with open("/tmp/echovision/git_restart.signal", "w"):
+                    pass
+        except Exception as exc:
+            log.exception("Update failed")
+            progress(str(exc)[:180], "error")
+        finally:
+            self.updating = False
 
     # ── RX handler (called from bless in a thread) ─────────────────────────────
     def _on_rx(self, *args):
@@ -113,6 +149,9 @@ class BLEServer:
         else:
             raw = args[0].value
         try:
+            raw = self.decoder.accept(raw)
+            if raw is None:
+                return
             val = raw.decode("utf-8").strip()
             
             # Simple token bucket / rate limiter (max 10 cmds per second)
@@ -259,42 +298,9 @@ class BLEServer:
                         log.warning(f"Could not write inference_stop.signal: {exc}")
 
                 elif action == "git_pull_restart":
-                    # Pull latest code from repo and restart all services
-                    log.info("git_pull_restart received — executing git pull")
-                    self._notify(TX_UUID, json.dumps({"type": "git_pull_status", "status": "pulling"}))
-                    try:
-                        # Determine repo root (edge/ is two levels up from this Python file)
-                        base = os.path.dirname(os.path.abspath(__file__))
-                        repo_root = os.path.abspath(os.path.join(base, "../../.."))
-                        result = subprocess.run(
-                            ["git", "pull", "origin", "main"],
-                            cwd=repo_root,
-                            capture_output=True, text=True, timeout=60
-                        )
-                        output = result.stdout.strip() or result.stderr.strip()
-                        log.info(f"git pull output: {output}")
-                        self._notify(TX_UUID, json.dumps({
-                            "type": "git_pull_status",
-                            "status": "done" if result.returncode == 0 else "error",
-                            "output": output[:200]
-                        }))
-                        if result.returncode == 0:
-                            # Signal bootstrap.sh to restart all services
-                            log.info("git pull succeeded — signalling restart")
-                            with open("/tmp/echovision/git_restart.signal", "w") as f:
-                                f.write(str(int(time.time())))
-                    except subprocess.TimeoutExpired:
-                        log.error("git pull timed out after 60s")
-                        self._notify(TX_UUID, json.dumps({
-                            "type": "git_pull_status", "status": "error",
-                            "output": "Timed out after 60s"
-                        }))
-                    except Exception as exc:
-                        log.error(f"git_pull_restart error: {exc}")
-                        self._notify(TX_UUID, json.dumps({
-                            "type": "git_pull_status", "status": "error",
-                            "output": str(exc)[:200]
-                        }))
+                    if self.connected and not self.updating:
+                        self.updating = True
+                        asyncio.run_coroutine_threadsafe(self._update(), self._loop)
 
                 elif action == "capture_doc_scan_frame":
                     # Document scan frame request from Android → forward to inference
@@ -385,33 +391,7 @@ class BLEServer:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
-        # Power-cycle the BT adapter to clear stale advertisements left by a
-        # previously killed ble_server.py.
-        #
-        # Why not systemctl restart bluetooth?
-        #   → That kills bluetoothd entirely, which also kills bt_manager's
-        #     D-Bus connection and bt-agent. Cascade failure.
-        #
-        # Why not just wait?
-        #   → Some BlueZ versions don't auto-clean orphaned advertisements
-        #     when the registering D-Bus client dies.
-        #
-        # bluetoothctl power off/on cycles the adapter only — bluetoothd stays
-        # alive, bt_manager's agent survives, but all advertisements are cleared.
-        import subprocess
-        log.info("Power-cycling BT adapter to clear stale advertisements…")
-        for cmd in (
-            ["bluetoothctl", "power", "off"],
-            ["bluetoothctl", "power", "on"],
-        ):
-            try:
-                subprocess.run(cmd, capture_output=True, timeout=10)
-            except Exception as e:
-                log.debug(f"bluetoothctl {cmd[-1]}: {e}")
-            await asyncio.sleep(2.0) # Increased from 1.5
-        await asyncio.sleep(5.0)  # Increased from 2.0 to let adapter fully re-register interfaces
-
-
+        # bt_manager owns adapter power. Cycling here disconnects bonded audio devices.
         # Retry server.start() up to 3 times with back-off — DBus may need a moment
         for attempt in range(1, 4):
             try:
@@ -445,7 +425,7 @@ class BLEServer:
         t = threading.Thread(target=self._read_detections, daemon=True)
         t.start()
 
-        await self._heartbeat()
+        await asyncio.gather(self._heartbeat(), self._transmit())
 
 
 if __name__ == "__main__":

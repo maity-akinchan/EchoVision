@@ -1,4 +1,4 @@
-# EchoVision Architecture (v2.1.0)
+# EchoVision Architecture (v2.2.0)
 
 EchoVision is an assistive-vision system designed to help blind users understand their environment through object detection, face recognition, OCR, and spatial awareness. It utilizes a hybrid architecture combining a wearable edge device and a mobile hub.
 

@@ -14,7 +14,10 @@ import com.platinumoon.echovision.data.EnvironmentContextRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.suspendCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
@@ -65,6 +68,8 @@ object OcrProcessor : MLKitProcessor {
     val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
     /** History of recent OCR results for deduplication and context. */
+    private const val MAX_HISTORY = 20
+    private val recognitionLock = Mutex()
     private val recentResults = ArrayDeque<OcrResult>(MAX_HISTORY)
 
     /** Callback for TTS announcement of OCR results. */
@@ -81,11 +86,15 @@ object OcrProcessor : MLKitProcessor {
     /** Maximum characters to read aloud in a single announcement. */
     var maxTtsLength: Int = 300
 
-    private const val MAX_HISTORY = 20
+
 
     // ── MLKitProcessor Implementation ────────────────────────────────────────
 
-    override fun init(context: Context) {
+    override fun init(context: Context) = ensureRecognizers()
+
+    @Synchronized
+    private fun ensureRecognizers() {
+        if (latinRecognizer != null && devanagariRecognizer != null) return
         latinRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         devanagariRecognizer = TextRecognition.getClient(
             DevanagariTextRecognizerOptions.Builder().build()
@@ -129,17 +138,16 @@ object OcrProcessor : MLKitProcessor {
      * @return Structured OCR result, or null if no text found
      */
     suspend fun recognizeText(bitmap: Bitmap, source: String = "unknown"): OcrResult? {
-        if (_isProcessing.value) {
-            Log.d(TAG, "Already processing, skipping frame from $source")
-            return null
-        }
+        return recognitionLock.withLock { recognizeSerially(bitmap, source) }
+    }
 
+    private suspend fun recognizeSerially(bitmap: Bitmap, source: String): OcrResult? {
         _isProcessing.value = true
+        var temporary: Bitmap? = null
         try {
-            // Pre-process: upscale small images so ML Kit can detect fine text.
-            // Images narrower than 1200 px are scaled up 2×; this dramatically
-            // improves detection of small text (e.g. product labels, form fields).
+            ensureRecognizers()
             val processedBitmap = preprocessForOcr(bitmap)
+            if (processedBitmap !== bitmap) temporary = processedBitmap
             val inputImage = InputImage.fromBitmap(processedBitmap, 0)
 
             val visionText = when (activeScript) {
@@ -156,17 +164,9 @@ object OcrProcessor : MLKitProcessor {
                 }
             }
 
-            // Recycle the pre-processed copy if we created one
-            if (processedBitmap !== bitmap) processedBitmap.recycle()
-
-            if (visionText == null || visionText.text.isBlank()) {
-                _isProcessing.value = false
-                return null
-            }
-
-            // Use ORIGINAL bitmap dimensions for block normalisation so bounding
-            // boxes returned to callers are relative to the original image.
-            val result = buildOcrResult(visionText, source, bitmap.width, bitmap.height)
+            if (visionText == null || visionText.text.isBlank()) return null
+            val result = buildOcrResult(visionText, source, processedBitmap.width, processedBitmap.height)
+            if (result.fullText.isBlank()) return null
 
             // Deduplication check
             if (isDuplicate(result)) {
@@ -182,15 +182,18 @@ object OcrProcessor : MLKitProcessor {
 
             // TTS announcement
             val speech = buildTtsSpeech(result)
-            if (speech.isNotBlank()) {
+            if (source != "document_scanner" && speech.isNotBlank()) {
                 onTextDetected?.invoke(speech)
             }
 
             return result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "OCR processing error: ${e.message}", e)
             return null
         } finally {
+            temporary?.recycle()
             _isProcessing.value = false
         }
     }
@@ -206,7 +209,7 @@ object OcrProcessor : MLKitProcessor {
     private fun preprocessForOcr(bitmap: Bitmap): Bitmap {
         val targetWidth = 1600
         val scaleFactor = if (bitmap.width < targetWidth) {
-            targetWidth.toFloat() / bitmap.width
+            minOf(2f, targetWidth.toFloat() / bitmap.width, 3072f / bitmap.height)
         } else {
             1.0f
         }
@@ -235,8 +238,9 @@ object OcrProcessor : MLKitProcessor {
     private suspend fun recognizeWith(
         recognizer: TextRecognizer,
         image: InputImage
-    ): Text? = suspendCancellableCoroutine { cont ->
+    ): Text? = suspendCoroutine { cont ->
         recognizer.process(image)
+            .addOnCanceledListener { cont.resume(null) }
             .addOnSuccessListener { text -> cont.resume(text) }
             .addOnFailureListener { e ->
                 Log.e(TAG, "Recognition failed: ${e.message}")

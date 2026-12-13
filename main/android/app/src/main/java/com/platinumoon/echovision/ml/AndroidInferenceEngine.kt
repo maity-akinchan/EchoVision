@@ -56,15 +56,17 @@ class AndroidInferenceEngine(
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load model $modelName: ${e.message}")
+            shutdown()
             // Fallback to yolox if custom model fails to load
             if (modelName != "yolox") {
                 try {
                     val modelBuffer = FileUtil.loadMappedFile(context, "yolox.tflite")
                     yoloInterpreter = Interpreter(modelBuffer)
                     analyzeInterpreter()
-                    loadLabels()
+                    loadLabels("yolox")
                     Log.i(TAG, "Fallback YOLO model (yolox.tflite) loaded successfully")
                 } catch (ex: Exception) {
+                    shutdown()
                     Log.e(TAG, "Fallback YOLO model also failed: ${ex.message}")
                 }
             }
@@ -78,7 +80,9 @@ class AndroidInferenceEngine(
         val inputTensor = interpreter.getInputTensor(0)
         val inputShape = inputTensor.shape()
         // Standard input shape: [batch, height, width, channels]
-        if (inputShape != null && inputShape.size >= 3) {
+        require(inputShape.size == 4 && inputShape[0] == 1 && inputShape[3] == 3)
+        require(inputTensor.dataType() in setOf(DataType.FLOAT32, DataType.UINT8))
+        run {
             inputHeight = inputShape[1]
             inputWidth = inputShape[2]
         }
@@ -96,21 +100,25 @@ class AndroidInferenceEngine(
                 if (shape.size == 2) {
                     isClassifier = true
                 } else if (shape.size == 3) {
+                    require(interpreter.getOutputTensor(0).dataType() == DataType.FLOAT32)
+                    require(shape[0] == 1 && shape[1] in 5..1024 && shape[2] > 0)
                     isModernYolo = true
                 }
             }
         } else if (outputCount >= 3) {
             isGeneralDetector = true
         }
+        require(isClassifier || isModernYolo || isGeneralDetector) { "Unsupported output tensors" }
     }
 
-    private fun loadLabels() {
+    private fun loadLabels(modelName: String = this.modelName) {
         try {
             val labelFilename = if (modelName == "yolov8n_float32") "yolox_labels.txt" else "${modelName}_labels.txt"
             val labelText = try {
                 context.assets.open(labelFilename).bufferedReader().readText()
             } catch (ex: Exception) {
-                // Fallback to yolox labels
+                shutdown()
+            // Fallback to yolox labels
                 context.assets.open("yolox_labels.txt").bufferedReader().readText()
             }
             labels.clear()
@@ -145,7 +153,7 @@ class AndroidInferenceEngine(
 
         val resized = Bitmap.createScaledBitmap(bitmap, inputWidth, inputHeight, false)
         val inputBuffer = bitmapToByteBuffer(resized)
-        resized.recycle()
+        if (resized !== bitmap) resized.recycle()
 
         return when {
             isClassifier -> {
@@ -327,12 +335,7 @@ class AndroidInferenceEngine(
             val w = output[2][i]
             val h = output[3][i]
 
-            val xmin = ((cx - w / 2) / inputWidth).coerceIn(0f, 1f)
-            val ymin = ((cy - h / 2) / inputHeight).coerceIn(0f, 1f)
-            val xmax = ((cx + w / 2) / inputWidth).coerceIn(0f, 1f)
-            val ymax = ((cy + h / 2) / inputHeight).coerceIn(0f, 1f)
-
-            if (xmax <= xmin || ymax <= ymin) continue
+            val (xmin, ymin, xmax, ymax) = detectionBox(cx, cy, w, h, inputWidth, inputHeight) ?: continue
 
             val label = if (classIdx >= 0 && classIdx < labels.size) labels[classIdx] else "object"
             val bh = ymax - ymin
@@ -497,6 +500,7 @@ class AndroidInferenceEngine(
 
     fun shutdown() {
         yoloInterpreter?.close()
+        yoloInterpreter = null
     }
 
     data class Detection(

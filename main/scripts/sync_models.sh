@@ -22,7 +22,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODELS_DIR="$SCRIPT_DIR/../models"
 ASSETS_DIR="$SCRIPT_DIR/../android/app/src/main/assets"
-EDGE_MODELS_PATH="/home/dietpi/EchoVision/main/edge/models"  # destination on DietPi
+EDGE_MODELS_PATH="${EDGE_MODELS_PATH:-/home/dietpi/EchoVision/main/models}"  # destination on DietPi
 
 # Models needed on Android (assets)
 ANDROID_MODELS=(
@@ -44,6 +44,7 @@ ANDROID_MODELS=(
 )
 ANDROID_LABELS=(
     yolox_labels.txt
+    yolo11n_float16_labels.txt
     mobilenet_v3_large_labels.txt
     rf_detr_labels.txt
     facenet_labels.txt
@@ -69,6 +70,7 @@ EDGE_MODELS=(
 )
 EDGE_LABELS=(
     yolox_labels.txt
+    yolo11n_float16_labels.txt
     mobilenet_v3_large_labels.txt
     rf_detr_labels.txt
     densenet121_labels.txt
@@ -109,8 +111,9 @@ sync_android() {
 
 sync_edge_scp() {
     local host="${1:-echovision.local}"
+    [[ "$EDGE_MODELS_PATH" =~ ^/[A-Za-z0-9_./-]+$ ]] || exit 2
     echo "=== Pushing edge models to DietPi at $host ==="
-    ssh "dietpi@$host" "mkdir -p $EDGE_MODELS_PATH" 2>/dev/null || true
+    ssh "dietpi@$host" "mkdir -p $EDGE_MODELS_PATH"
     for f in "${EDGE_MODELS[@]}" "${EDGE_LABELS[@]}"; do
         src="$MODELS_DIR/$f"
         if [ ! -f "$src" ]; then
@@ -118,7 +121,8 @@ sync_edge_scp() {
             continue
         fi
         echo "  Pushing $f…"
-        scp -O "$src" "dietpi@$host:$EDGE_MODELS_PATH/$f"
+        scp "$src" "dietpi@$host:$EDGE_MODELS_PATH/$f.part"
+        ssh "dietpi@$host" "mv $EDGE_MODELS_PATH/$f.part $EDGE_MODELS_PATH/$f"
         echo "  [OK]   $f"
     done
     echo "Edge models synced to $host:$EDGE_MODELS_PATH"

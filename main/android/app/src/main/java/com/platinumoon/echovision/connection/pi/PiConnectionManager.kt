@@ -215,17 +215,18 @@ object PiConnectionManager {
                                 _connectionStatus.value = "Connecting…"
                                 val device = peripheral(advert)
                                 peri = device
-                                device.connect()
+                                withTimeoutOrNull(25_000) { device.connect(); true } ?: error("BLE connection timed out")
                                 peripheral = device
                                 delay = RECONNECT_DELAYS_MS
-                                _connectionStatus.value = "Connected"
+                                _connectionStatus.value = "Connecting…"
                                 _standaloneMode.value = false
                                 _lastHeartbeatMs.value = System.currentTimeMillis()
                                 attempt = 0
 
                                 coroutineScope {
                                     launch { observeTrigger(device) }
-                                    launch { observeTx(device) }
+                                    val ready = CompletableDeferred<Unit>()
+                                    launch { observeTx(device, ready) }
                                     launch { heartbeatWatchdog() }
                                     launch { backgroundAgentPoller() }
                                     try {
@@ -237,14 +238,20 @@ object PiConnectionManager {
                                         }
                                         writeMutex.withLock {
                                             device.write(rxChar, "CONNECT".toByteArray(), WriteType.WithResponse)
+                                            withTimeoutOrNull(8000) { ready.await() } ?: error("Missing BLE acknowledgement")
+                                            _connectionStatus.value = "Connected"
                                             val update = JSONObject().put("action", "update_settings").put("data", settings)
-                                            device.write(rxChar, update.toString().toByteArray(), WriteType.WithResponse)
+                                            writeMessage(device, update.toString())
                                         }
                                         if (prefs.edgeInferenceEnabled.first()) startEngines()
                                         device.state.first { it is State.Disconnected }
                                     } finally {
                                         coroutineContext.cancelChildren()
                                         p2pManager?.cancel()
+                                        if (_gitPullStatus.value == "pulling") {
+                                            _gitPullStatus.value = "error"
+                                            _gitPullOutput.value = "Connection lost. Check the installed revision."
+                                        }
                                     }
                                 }
 
@@ -321,15 +328,17 @@ object PiConnectionManager {
     }
 
     // ── TX observer + message dispatch ────────────────────────────────────────
-    private suspend fun observeTx(peri: Peripheral) {
+    private suspend fun observeTx(peri: Peripheral, ready: CompletableDeferred<Unit>) {
+        val decoder = BleDecoder()
         peri.observe(txChar).collect { data ->
-            val str = String(data)
+            val str = String(decoder.accept(data) ?: return@collect, Charsets.UTF_8)
             _logs.value = (_logs.value + str).takeLast(100)
 
             try {
                 val json = JSONObject(str)
                 when (json.optString("type")) {
                     "connect_ack" -> {
+                        ready.complete(Unit)
                         _edgeVersion.value = json.optString("edge_version", "–")
                         Log.i(TAG, "Edge version: ${_edgeVersion.value}")
 
@@ -477,11 +486,17 @@ object PiConnectionManager {
     }
 
     // ── Send helpers ──────────────────────────────────────────────────────────
+    private suspend fun writeMessage(device: Peripheral, message: String) {
+        for (packet in blePackets(message.toByteArray())) {
+            device.write(rxChar, packet, WriteType.WithResponse)
+        }
+    }
+
     fun sendCommand(json: String) {
         scope.launch {
             writeMutex.withLock {
                 try {
-                    peripheral?.write(rxChar, json.toByteArray(), WriteType.WithResponse)
+                    peripheral?.let { writeMessage(it, json) }
                 } catch (e: Exception) {
                     Log.e(TAG, "sendCommand failed: ${e.message}")
                 }
@@ -540,7 +555,7 @@ object PiConnectionManager {
     }
 
     /**
-     * Request Pi to git pull origin main and restart all services.
+     * Fast-forward the deployed branch and restart the Pi service if changed.
      * Progress is reported via gitPullStatus StateFlow.
      */
     fun requestGitPullRestart() {

@@ -27,3 +27,7 @@ python3 -m unittest discover -s main/edge/tests -v
 ```
 
 See the [architecture](docs/architecture.md), [edge operations](docs/edge_system.md), [wire protocol](docs/pairing_and_communication.md) and [scripts](docs/scripts.md).
+
+## Upgrading to 2.2
+
+Deploy Android and Pi together because BLE framing changed. See [Git deployment and checks](docs/edge_system.md#updating-a-git-deployment) and the [packet format](docs/pairing_and_communication.md#ble-transport-in-22). The in-app updater follows the Pi checkout's upstream branch. It does not install Android packages or model weights.

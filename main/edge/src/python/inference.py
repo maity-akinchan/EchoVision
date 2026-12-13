@@ -199,11 +199,13 @@ class InferenceEngine:
         legacy_models_dir = os.path.abspath(os.path.join(base, "../../models"))
         model_candidates = [
             os.path.join(flat_models_dir, f"{name}.tflite"),
+            os.path.join(legacy_models_dir, f"{name}.tflite"),
             os.path.join(legacy_models_dir, name, f"{name}.tflite"),
             os.path.join(legacy_models_dir, f"{name}-tflite-float", f"{name}.tflite"),
         ]
         label_candidates = [
             os.path.join(flat_models_dir, f"{name}_labels.txt"),
+            os.path.join(legacy_models_dir, f"{name}_labels.txt"),
             os.path.join(legacy_models_dir, name, "labels.txt"),
             os.path.join(legacy_models_dir, f"{name}-tflite-float", "labels.txt"),
             os.path.join(flat_models_dir, "yolox_labels.txt"),
@@ -237,6 +239,8 @@ class InferenceEngine:
 
             # Dynamic shape analysis
             self.input_shape = self.input_details[0]["shape"]
+            if len(self.input_shape) != 4 or self.input_shape[0] != 1 or self.input_shape[3] != 3:
+                raise ValueError("Expected a single RGB image tensor")
             self.input_height = int(self.input_shape[1])
             self.input_width = int(self.input_shape[2])
             self.input_dtype = self.input_details[0]["dtype"]
@@ -252,9 +256,13 @@ class InferenceEngine:
                 if len(out_shape) == 2:
                     self.is_classifier = True
                 elif len(out_shape) == 3:
+                    if out_shape[0] != 1 or not 5 <= out_shape[1] <= 1024:
+                        raise ValueError("Expected YOLO channels before predictions")
                     self.is_modern_yolo = True
             elif num_outputs >= 3:
                 self.is_general_detector = True
+            if not (self.is_classifier or self.is_modern_yolo or self.is_general_detector):
+                raise ValueError("Unsupported model outputs")
 
             log.info(
                 f"Model loaded: {name} ({mp}, {size} bytes, width={self.input_width}, height={self.input_height}, "
@@ -880,6 +888,10 @@ class InferenceEngine:
             if not self.interpreter:
                 now = time.time()
                 if now - getattr(self, '_last_interp_err', 0) > 10.0:
+                    if self.android_connected:
+                        self._det_w.write(json.dumps({"type": "error", "code": "MODEL",
+                                                     "msg": self._model_error[:240]}) + "\n")
+                        self._det_w.flush()
                     detail = f" — {self._model_error}" if self._model_error else ""
                     log.error(f"Inference paused: interpreter not loaded{detail} (will suppress for 10s)")
                     self._last_interp_err = now

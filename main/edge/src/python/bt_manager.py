@@ -2,16 +2,8 @@
 EchoVision — bt_manager.py
 Robust Bluetooth pairing manager.
 
-Key behaviours:
-  1. On startup: clears ghost (stale) connections from previous sessions.
-  2. Runs a persistent NoInputNoOutput agent that auto-accepts all pairing requests.
-  3. Monitors bluetoothctl events. If a device connects then disconnects within
-     2 seconds (classic stale-bond signature), it auto-removes the old bond and
-     re-enables discoverable/pairable so the device can pair fresh immediately.
-  4. Watches a 'forget trigger' file (written by ble_server.py on FORGET_DEVICE).
-     When found, removes the specific device from BlueZ.
-  5. Watches a 'reset trigger' file (written by the physical button or SSH command).
-     When found, removes ALL paired devices and re-enables pairing.
+Preserve active connections during startup and normal reconnects.
+Only explicit forget and reset requests remove bonds.
 
 Trigger files (for SSH reset):
   touch /tmp/echovision/bt_reset.trigger       — removes all devices
@@ -109,7 +101,7 @@ class BTManager:
     # ── Initial setup ──────────────────────────────────────────────────────────
 
     def _setup(self):
-        """Power on, clear ghost connections, set discoverable/pairable."""
+        """Power on and set discoverable/pairable."""
         log.info("Initialising Bluetooth")
 
         # Wait up to 15 s for bluetoothd
@@ -119,17 +111,6 @@ class BTManager:
                 break
             log.info(f"Waiting for bluetoothd… ({i}/15)")
             time.sleep(1)
-
-        # Disconnect any ghost connections
-        known = get_known_devices()
-        if known:
-            log.info(f"Checking {len(known)} known device(s) for ghost connections")
-            for mac in known:
-                out = btctl(f"info {mac}")
-                if "Connected: yes" in out:
-                    log.warning(f"Ghost connection found: {mac} — disconnecting")
-                    btctl(f"disconnect {mac}")
-                    time.sleep(0.5)
 
         btctl("power on", "discoverable yes", "pairable yes",
               "system-alias EchoVision")
@@ -182,18 +163,8 @@ class BTManager:
                 btctl("discoverable yes", "pairable yes")
                 log.info("[BT] Discoverable/pairable re-enabled for next device.")
 
-        # Detect authentication failures — only case where we remove a bond
-        if "AuthenticationFailed" in line or "Authentication Failed" in line or "Failed to authenticate" in line:
-            log.warning(f"[BT] Authentication failure: {line.strip()}")
-            m_auth = re.search(r"Device\s+([0-9A-F:]{17})", line, re.IGNORECASE)
-            mac_to_remove = m_auth.group(1) if m_auth else self._last_connected_mac
-            if mac_to_remove:
-                log.warning(f"[BT] Auth failed for MAC: {mac_to_remove}. Scheduling removal of stale bond.")
-                mac_cap = mac_to_remove  # capture for lambda
-                threading.Thread(
-                    target=lambda: [time.sleep(1.0), remove_device(mac_cap), btctl("discoverable yes", "pairable yes")],
-                    daemon=True
-                ).start()
+        if "AuthenticationFailed" in line or "Authentication Failed" in line:
+            log.warning("Bluetooth authentication failed. Re-pair the affected device if needed.")
 
         # Detect new successful pairing
         m_pair = re.search(r"Device\s+([0-9A-F:]{17})\s+Paired:\s+yes", line, re.IGNORECASE)
@@ -253,14 +224,14 @@ class BTManager:
         """Poll trigger files written by ble_server.py or SSH commands."""
         if os.path.exists(FORGET_TRIGGER):
             try:
-                mac = open(FORGET_TRIGGER).read().strip()
+                with open(FORGET_TRIGGER) as trigger:
+                    mac = trigger.read().strip()
                 os.remove(FORGET_TRIGGER)
                 log.info(f"Forget trigger: removing device {mac!r}")
-                if mac:
+                if re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac):
                     remove_device(mac)
                 else:
-                    log.warning("Forget trigger had no MAC — doing full reset")
-                    reset_all_devices()
+                    log.warning("Unknown device address. Preserving BlueZ bonds.")
                 # Re-enable pairing
                 btctl("discoverable yes", "pairable yes")
             except Exception as e:

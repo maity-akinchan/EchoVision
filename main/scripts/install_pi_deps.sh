@@ -98,7 +98,7 @@ chk "Bluetooth"          bluez bluez-tools
 
 
 # Network / misc tools
-chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl util-linux coreutils
+chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl util-linux coreutils git
 
 if [ ${#need[@]} -gt 0 ]; then
     act "Running apt-get install"
@@ -328,7 +328,6 @@ if $RELOAD; then
     sudo systemctl daemon-reload
     ok "systemd reloaded"
 fi
-chmod +x "$SRC_DIR/bash/"*.sh
 
 # Ensure user is in necessary groups for hardware access without sudo (fixes GPIO/camera permission denied)
 act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth)"

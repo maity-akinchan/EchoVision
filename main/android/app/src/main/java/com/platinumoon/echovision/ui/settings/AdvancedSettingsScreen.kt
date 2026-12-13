@@ -126,7 +126,7 @@ fun AdvancedSettingsScreen(onBack: () -> Unit, onForgetDevice: () -> Unit = {}) 
             )
             ExposedDropdownMenu(expanded = modelExpanded, onDismissRequest = { modelExpanded = false }) {
                 MODEL_OPTIONS.forEach { option ->
-                    val enabled = !option.requiresAndroid || !standaloneMode
+                    val enabled = !option.requiresAndroid || standaloneMode
                     DropdownMenuItem(
                         text = {
                             Column {
@@ -135,7 +135,7 @@ fun AdvancedSettingsScreen(onBack: () -> Unit, onForgetDevice: () -> Unit = {}) 
                         },
                         onClick = {
                             scope.launch { prefs.set(PreferenceKeys.INFERENCE_MODEL, option.id) }
-                            PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_model":"${option.id}"}}""")
+                            if (!option.requiresAndroid) PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_model":"${option.id}"}}""")
                             modelExpanded = false
                         },
                         enabled = enabled,
