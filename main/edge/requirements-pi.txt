@@ -1,0 +1,9 @@
+ai-edge-litert
+numpy<2
+opencv-python-headless<4.12
+bleak
+bless
+gpiozero==2.0.1
+cryptography
+Pillow
+pyzbar

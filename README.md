@@ -10,8 +10,9 @@ Use a 64-bit Bookworm installation with Raspberry Pi packages and a working came
 
 1. From the repository root, run `bash main/scripts/install_pi_deps.sh`. Log back in if your hardware group membership changed.
 2. Supply the default TFLite detector at `main/models/yolo11n_float16.tflite`. Model weights are excluded from Git. The download helper covers only a subset of models and omits this default. Use matching class labels in `main/models/yolo11n_float16_labels.txt` or the bundled COCO fallback.
-3. Start Bluetooth with `sudo systemctl start bluetooth`, then run `bash main/edge/src/bash/bootstrap.sh` in the foreground.
-4. Connect from Android and start the edge engines. Check the Pi log for model loading and camera errors. After testing, stop the foreground process before running `sudo systemctl enable --now echovision`.
+3. Run `bash main/scripts/install_pi_deps.sh --check` for a read-only check of the Pi, Python dependencies and configured model. See [Zero 2 W recovery](docs/edge_system.md#zero-2-w-recovery) for troubleshooting.
+4. Start Bluetooth with `sudo systemctl start bluetooth`, then run `bash main/edge/src/bash/bootstrap.sh` in the foreground.
+5. Connect from Android and start the edge engines. Check the Pi log for model loading and camera errors. After testing, stop the foreground process before running `sudo systemctl enable --now echovision`.
 
 ## Android
 

@@ -9,6 +9,7 @@ Deps (ALL zero compilation):
   python3-gpiozero     — APT system package (apt: zero compilation)
   python3-lgpio        — APT system package (backend for gpiozero)
 """
+from health import pulse
 import settings_store
 import argparse, cv2, gc, json, logging, os, select, time, threading, subprocess
 from collections import deque
@@ -48,6 +49,7 @@ def parse_args():
 
 class InferenceEngine:
     def __init__(self, a):
+        cv2.setNumThreads(1)
         self.a = a
         self.sf = os.path.join(a.config, "settings.json")
         self.settings = self._load()
@@ -67,7 +69,7 @@ class InferenceEngine:
         self.last_announce = 0.0
         self.last_motion = time.time()
         self.deep_sleep = False
-        self.android_connected = False
+        self.android_connected = os.path.exists(os.path.join(os.path.dirname(a.commands), "connected.signal"))
         # BUG 1 FIX: Track whether we've ever announced since startup.
         # Always announce the very first detection regardless of motion gate.
         self._first_detection_announced = False
@@ -124,11 +126,16 @@ class InferenceEngine:
                     # Rotate 90° clockwise (right) to correct physical camera mounting
                     frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
                     self._frame_buffer.append((time.time(), frame))
+                    self._reinit_count = 0
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:
                         self._cam_failures = 0
                 else:
-                    time.sleep(0.01)
+                    self._cam_failures = getattr(self, "_cam_failures", 0) + 1
+                    if self._cam_failures >= 20:
+                        self._cam_failures = 0
+                        self._reinit_camera()
+                    time.sleep(0.1)
             except cv2.error as e:
                 log.warning(f"cap.read() cv2.error in worker: {e}")
                 self._cam_failures = getattr(self, '_cam_failures', 0) + 1
@@ -231,7 +238,7 @@ class InferenceEngine:
                 raise ValueError(f"{mp} is empty")
             if self.interpreter:
                 del self.interpreter; gc.collect()
-            self.interpreter = Interpreter(model_path=mp)
+            self.interpreter = Interpreter(model_path=mp, num_threads=1)
             self.interpreter.allocate_tensors()
             self.input_details  = self.interpreter.get_input_details()
             self.output_details = self.interpreter.get_output_details()
@@ -752,24 +759,17 @@ class InferenceEngine:
 
     @staticmethod
     def _open_camera():
-        """Open the camera WITHOUT cap.set() — libcamerify manages resolution
-        internally and cap.set() corrupts its buffer layout, causing
-        'Bad new number of rows in reshape' on the next cap.read().
-        Resolution is controlled via LIBCAMERA_WIDTH/HEIGHT env vars
-        (set by environment or bootstrap.sh) or defaults to the sensor's preferred mode."""
+        """Start with a modest capture size on the 512 MB Zero 2 W."""
         cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
-        
-        # Request a widescreen resolution for maximum peripheral vision. 
-        # If the camera doesn't support exactly 1280x720, it will pick the closest supported wide mode.
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        
         if not cap.isOpened():
-            log.warning("Camera open failed, retrying with default backend…")
+            cap.release()
             cap = cv2.VideoCapture(0)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            
+        if not cap.isOpened():
+            raise RuntimeError("No camera available through V4L2")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
         # Warm-up: libcamerify needs a few frames to stabilize
         time.sleep(1.5)
         for _ in range(10):
@@ -851,6 +851,8 @@ class InferenceEngine:
         while True:
             try:
                 self._step()
+                if self._frame_buffer and time.time() - self._frame_buffer[0][0] < 5:
+                    pulse("inference")
             except Exception as e:
                 log.error(f"Step error: {e}", exc_info=True); time.sleep(1.0)
 

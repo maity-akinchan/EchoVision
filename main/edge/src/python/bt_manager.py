@@ -11,6 +11,7 @@ Trigger files (for SSH reset):
 
 No external Python deps — only subprocess + stdlib.
 """
+from health import pulse
 import argparse, logging, os, re, signal, subprocess, sys, threading, time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [bt_manager] %(message)s")
@@ -83,9 +84,6 @@ class BTManager:
 
     def _start_agent(self):
         """Launch bt-agent (auto-accept NoInputNoOutput). Idempotent."""
-        # Kill stale instances first
-        subprocess.run(["pkill", "-9", "bt-agent"], capture_output=True)
-        time.sleep(0.3)
         log.info("Starting bt-agent (NoInputNoOutput)")
         self._agent_proc = subprocess.Popen(
             ["bt-agent", "-c", "NoInputNoOutput"],
@@ -260,6 +258,7 @@ class BTManager:
                  f"SSH forget <MAC>: echo <MAC> > {FORGET_TRIGGER}")
 
         while self._running:
+            pulse("bt")
             self._ensure_agent()
             self._check_triggers()
             time.sleep(2)
@@ -278,6 +277,8 @@ def main():
     def _shutdown(sig, _frame):
         log.info(f"Signal {sig} received — shutting down")
         mgr._running = False
+        if mgr._agent_proc:
+            mgr._agent_proc.terminate()
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, _shutdown)

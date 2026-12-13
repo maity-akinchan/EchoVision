@@ -14,7 +14,9 @@ Deps (ALL zero compilation):
   bleak==0.20.2  — pure Python BLE client (bless dependency)
   cryptography   — pre-built aarch64 wheel (for HMAC secret verification)
 """
+from health import pulse
 import settings_store
+from pathlib import Path
 from ble_protocol import Decoder, packets, update_checkout
 import argparse, asyncio, json, logging, os, subprocess, threading, time
 from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions
@@ -52,6 +54,7 @@ class BLEServer:
         self.sf = os.path.join(a.config, "settings.json")
         self.pf = os.path.join(a.config, "paired_devices.json")
 
+        self.session = Path(a.commands).with_name("connected.signal")
         self.connected = False
         self.server = None
         self.decoder = Decoder()
@@ -171,6 +174,7 @@ class BLEServer:
                 return
 
             if val == "CONNECT":
+                self.session.touch()
                 self.connected = True
                 self._cmd_w.write(json.dumps({"action": "set_connected", "connected": True}) + "\n")
                 self._cmd_w.flush()
@@ -182,6 +186,7 @@ class BLEServer:
                 self._tts_w.flush()
 
             elif val == "DISCONNECT":
+                self.session.unlink(missing_ok=True)
                 self.connected = False
                 self._cmd_w.write(json.dumps({"action": "set_connected", "connected": False}) + "\n")
                 self._cmd_w.flush()
@@ -194,6 +199,7 @@ class BLEServer:
                 self._save_macs(set())
                 try: os.remove(self.pf)
                 except FileNotFoundError: pass
+                self.session.unlink(missing_ok=True)
                 self.connected = False
                 self._cmd_w.write('{"action":"set_connected","connected":false}\n')
                 self._cmd_w.flush()
@@ -385,8 +391,10 @@ class BLEServer:
     # ── Heartbeat ──────────────────────────────────────────────────────────────
     async def _heartbeat(self):
         while True:
+            pulse("ble")
             await asyncio.sleep(5)
             if self.connected and time.monotonic() - self.last_contact > 20:
+                self.session.unlink(missing_ok=True)
                 self.connected = False
                 try:
                     self._cmd_w.write('{"action":"set_connected","connected":false}\n')

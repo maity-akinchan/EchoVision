@@ -1,0 +1,28 @@
+[Unit]
+Description=EchoVision wearable camera and Bluetooth supervisor
+After=bluetooth.service
+Wants=bluetooth.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@USER@
+ExecStart=/bin/bash "@BOOT@"
+Restart=always
+RestartSec=10s
+TimeoutStopSec=12s
+KillMode=control-group
+NotifyAccess=all
+WatchdogSec=90s
+TimeoutAbortSec=10s
+LimitCORE=0
+MemoryAccounting=yes
+MemoryHigh=300M
+MemoryMax=360M
+OOMPolicy=continue
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

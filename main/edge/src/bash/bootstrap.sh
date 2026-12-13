@@ -16,24 +16,37 @@ mkdir -p "$RUN"
 [[ -O "$RUN" ]] || exit 1
 chmod 700 "$RUN"
 rm -f "$RUN"/*.signal "$RUN"/*.pipe "$RUN"/*.jpg "$RUN"/.sending "$RUN"/*.trigger
-mkfifo "$RUN"/{detections,commands,tts}.pipe
+mkfifo "$RUN"/{detections,commands,tts,health}.pipe
+export ECHOVISION_HEALTH_PIPE="$RUN/health.pipe"
+exec 8<>"$ECHOVISION_HEALTH_PIPE"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2
+[[ -x "$PY" ]] || { echo "Missing $PY. Run main/scripts/install_pi_deps.sh"; exit 1; }
 args=(--detections "$RUN/detections.pipe" --commands "$RUN/commands.pipe"
       --tts "$RUN/tts.pipe" --config "$CONFIG" --pairing "$RUN/pairing.trigger")
 core=()
 engines=()
 stop_workers() {
     if (( $# )); then
-        kill "$@" 2>/dev/null || true
+        kill -- "$@" 2>/dev/null || true
         for _ in {1..20}; do
-            kill -0 "$@" 2>/dev/null || break
+            kill -0 -- "$@" 2>/dev/null || break
             sleep 0.1
         done
-        kill -KILL "$@" 2>/dev/null || true
-        wait "$@" 2>/dev/null || true
+        if kill -KILL -- "$@" 2>/dev/null; then sleep 0.1; fi
+        # Do not wait indefinitely on a process stuck in a kernel driver.
+        for target in "$@"; do
+            if kill -0 -- "$target" 2>/dev/null; then
+                echo "Worker $target did not exit after SIGKILL" >&2
+            fi
+        done
     fi
 }
 cleanup() {
-    stop_workers "${engines[@]}" "${core[@]}"
+    if (( ${#engines[@]} )); then
+        stop_workers "-${engines[0]}" "${engines[1]}" "${core[@]}"
+    else
+        stop_workers "${core[@]}"
+    fi
     engines=()
     core=()
 }
@@ -71,51 +84,109 @@ update() {
     restart
 }
 
-bash "$BASH_DIR/speak.sh" "$RUN/tts.pipe" 9>&- &
+bash "$BASH_DIR/speak.sh" "$RUN/tts.pipe" 8>&- 9>&- &
 core+=("$!")
-"$PY" "$PY_DIR/bt_manager.py" 9>&- &
+"$PY" "$PY_DIR/bt_manager.py" 8>&- 9>&- &
 core+=("$!")
-"$PY" "$PY_DIR/ble_server.py" "${args[@]}" 9>&- &
+"$PY" "$PY_DIR/ble_server.py" "${args[@]}" 8>&- 9>&- &
 core+=("$!")
 started=$SECONDS
+ble=$started
+bt=$started
+last_notify=-10
+retries=0
+retry_at=0
+generation=0
+engine_started=0
+inference=0
+bridge=0
+fail_core() {
+    echo "Core failure: $1" >&2
+    if [[ -f "$CONFIG/ota_verifying" ]]; then
+        cleanup
+        rollback
+        restart
+    fi
+    exit 1
+}
+stop_engines() {
+    if (( ${#engines[@]} )); then stop_workers "-${engines[0]}" "${engines[1]}"; fi
+    engines=()
+    rm -f "$RUN"/*.jpg "$RUN"/.sending
+    status false
+}
+start_engines() {
+    retry_at=0
+    engine_started=$SECONDS
+    inference=$SECONDS
+    bridge=$SECONDS
+    generation=$((generation + 1))
+    ECHOVISION_GENERATION=$generation setsid libcamerify "$PY" "$PY_DIR/inference.py" "${args[@]}" 8>&- 9>&- &
+    engines+=("$!")
+    "$PY" "$PY_DIR/p2p_bridge.py" 8>&- 9>&- &
+    engines+=("$!")
+    echo "Camera stack starting (PIDs ${engines[*]})"
+}
 while true; do
+    if [[ -n "${WATCHDOG_USEC:-}" ]] && (( SECONDS - last_notify >= 10 )); then
+        systemd-notify WATCHDOG=1 || echo "Could not notify systemd" >&2
+        last_notify=$SECONDS
+    fi
     for pid in "${core[@]}"; do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            echo "Core worker $pid exited"
-            if [[ -f "$CONFIG/ota_verifying" ]]; then
-                cleanup
-                rollback
-                restart
-            fi
-            exit 1
-        fi
+        if ! kill -0 "$pid" 2>/dev/null; then fail_core "worker $pid exited"; fi
     done
-    if [[ -f "$CONFIG/ota_verifying" ]] && (( SECONDS - started >= 5 )); then
+    if (( SECONDS - ble > 60 || SECONDS - bt > 60 )); then
+        fail_core "Bluetooth worker stalled"
+    fi
+    if [[ -f "$CONFIG/ota_verifying" ]] && (( ble > started && bt > started )); then
         rm -f "$CONFIG/ota_verifying"
     fi
     if [[ -f "$RUN/git_restart.signal" ]]; then restart; fi
     if [[ -f "$CONFIG/ota_signal.json" ]]; then update; fi
-    for pid in "${engines[@]}"; do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            echo "Engine worker $pid exited"
-            touch "$RUN/inference_stop.signal"
-        fi
-    done
+
     if [[ -f "$RUN/inference_stop.signal" ]]; then
         rm -f "$RUN"/inference_{start,stop}.signal
-        stop_workers "${engines[@]}"
-        engines=()
-        rm -f "$RUN"/*.jpg "$RUN"/.sending
-        status false
+        retry_at=0
+        retries=0
+        stop_engines
+    elif (( ${#engines[@]} )); then
+        if [[ -f "$RUN/inference_start.signal" ]]; then
+            rm -f "$RUN/inference_start.signal"
+            if (( inference > engine_started )); then status true; fi
+        fi
+        if ! kill -0 "${engines[0]}" 2>/dev/null || ! kill -0 "${engines[1]}" 2>/dev/null ||
+           (( SECONDS - inference > 60 || SECONDS - bridge > 120 )); then
+            echo "Camera stack exited or stalled" >&2
+            stop_engines
+            if (( retries < 3 )); then
+                delay=$((5 << retries))
+                retry_at=$((SECONDS + delay))
+                retries=$((retries + 1))
+                echo "Camera retry $retries/3 in $delay seconds"
+            else
+                echo "Camera retries exhausted. BLE remains available for a manual start." >&2
+            fi
+        elif (( SECONDS - engine_started >= 300 )); then
+            retries=0
+        fi
     elif [[ -f "$RUN/inference_start.signal" ]]; then
         rm -f "$RUN/inference_start.signal"
-        if (( ! ${#engines[@]} )); then
-            libcamerify "$PY" "$PY_DIR/inference.py" "${args[@]}" 9>&- &
-            engines+=("$!")
-            "$PY" "$PY_DIR/p2p_bridge.py" 9>&- &
-            engines+=("$!")
-        fi
-        status true
+        retries=0
+        start_engines
+    elif (( retry_at && SECONDS >= retry_at )); then
+        start_engines
     fi
-    sleep 0.5
+
+    # Ignore queued heartbeats from an earlier generation of the stack.
+    if read -r -t 0.5 worker pid <&8; then
+        case "$worker:$pid" in
+            "bt:${core[1]}") bt=$SECONDS ;;
+            "ble:${core[2]}") ble=$SECONDS ;;
+            "bridge:${engines[1]:-}") bridge=$SECONDS ;;
+            "inference:$generation")
+                if (( ! ${#engines[@]} )); then continue; fi
+                if (( inference == engine_started )); then status true; fi
+                inference=$SECONDS ;;
+        esac
+    fi
 done

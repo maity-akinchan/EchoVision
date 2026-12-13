@@ -1,4 +1,5 @@
 """Send queued JPEGs over plain TCP on a trusted network."""
+from health import pulse
 import json
 import logging
 import os
@@ -129,6 +130,7 @@ def send_image(iface: str, path) -> bool:
 if __name__ == "__main__":
     while True:
         try:
+            pulse("bridge")
             if frames.pending():
                 iface = wait_for_p2p()
                 if iface:

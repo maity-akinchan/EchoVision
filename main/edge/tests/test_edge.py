@@ -102,15 +102,62 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), payload)
 
     def test_supervision(self):
+        self.exercise_service("crash")
+
+    def test_engine_stall(self):
+        self.exercise_service("stall")
+
+    def test_bounded_retries(self):
+        self.exercise_service("exhaust")
+
+    def test_healthy_workers(self):
+        self.exercise_service("healthy")
+
+    def test_core_stall(self):
+        self.exercise_service("core")
+
+    def test_duplicate_start(self):
+        self.exercise_service("duplicate")
+
+    def exercise_service(self, fault):
         run = self.root / "runtime"
         bash = self.root / "edge/src/bash"
         bash.mkdir(parents=True)
         script = (SRC / "bash/bootstrap.sh").read_text().replace("RUN=/tmp/echovision", f"RUN={run}")
+        script = script.replace("5 << retries", "1 << retries")
+        if fault == "stall":
+            script = script.replace("SECONDS - inference > 60", "SECONDS - inference > 1")
+        if fault == "healthy":
+            script = script.replace("> 60", "> 1").replace("> 120", "> 1")
+        if fault == "exhaust":
+            script = script.replace("1 << retries", "1")
+        if fault == "core":
+            script = script.replace("SECONDS - ble > 60", "SECONDS - ble > 1")
         (bash / "bootstrap.sh").write_text(script)
         (bash / "speak.sh").write_text('exec sleep 60')
         worker = self.root / ".venv/echovision/bin/python3"
         worker.parent.mkdir(parents=True)
         worker.write_text('#!/bin/bash\necho $$ > "$HOME/${1##*/}.pid"\nexec sleep 60\n')
+        if fault == "exhaust":
+            worker.write_text("""#!/bin/bash
+echo $$ > "$HOME/${1##*/}.pid"
+if [[ $1 == */inference.py ]]; then echo attempt >> "$HOME/attempts"; exit 1; fi
+exec sleep 60
+""")
+        if fault == "healthy":
+            worker.write_text("""#!/bin/bash
+echo $$ > "$HOME/${1##*/}.pid"
+case "$1" in
+    */inference.py) kind=inference ;;
+    */p2p_bridge.py) kind=bridge ;;
+    */ble_server.py) kind=ble ;;
+    */bt_manager.py) kind=bt ;;
+esac
+while true; do
+    echo "$kind ${ECHOVISION_GENERATION:-$$}" > "$ECHOVISION_HEALTH_PIPE"
+    sleep 0.25
+done
+""")
         wrapper = self.root / "libcamerify"
         wrapper.write_text('#!/bin/bash\nexec "$@"\n')
         for file in (worker, wrapper):
@@ -119,7 +166,7 @@ class EdgeTests(unittest.TestCase):
         proc = subprocess.Popen(["bash", bash / "bootstrap.sh"], env=env, start_new_session=True)
 
         def until(check):
-            for _ in range(120):
+            for _ in range(320):
                 self.assertIsNone(proc.poll())
                 if check():
                     return
@@ -132,13 +179,47 @@ class EdgeTests(unittest.TestCase):
         try:
             until(ble.exists)
             self.assertFalse(inf.exists())
+            if fault == "core":
+                self.assertEqual(proc.wait(timeout=6), 1)
+                self.assertFalse(Path("/proc", ble.read_text().strip()).exists())
+                return
+            if fault == "duplicate":
+                other = subprocess.run(["bash", bash / "bootstrap.sh"], env=env, timeout=3)
+                self.assertEqual(other.returncode, 1)
+                self.assertIsNone(proc.poll())
+                proc.terminate()
+                self.assertEqual(proc.wait(timeout=4), 0)
+                return
             (run / "inference_start.signal").touch()
             until(lambda: inf.exists() and bridge_pid.exists())
             old = inf.read_text()
-            os.kill(int(bridge_pid.read_text()), signal.SIGTERM)
+            if fault == "exhaust":
+                attempts = self.root / "attempts"
+                until(lambda: attempts.exists() and len(attempts.read_text().splitlines()) == 4)
+                time.sleep(3)
+                self.assertEqual(len(attempts.read_text().splitlines()), 4)
+                self.assertTrue(Path("/proc", ble.read_text().strip()).exists())
+                proc.terminate()
+                self.assertEqual(proc.wait(timeout=5), 0)
+                return
+            if fault == "healthy":
+                time.sleep(4)
+                self.assertIsNone(proc.poll())
+                self.assertEqual(old, inf.read_text())
+                self.assertTrue(Path("/proc", old.strip()).exists())
+                (run / "inference_stop.signal").touch()
+                until(lambda: not Path("/proc", old.strip()).exists())
+                proc.terminate()
+                self.assertEqual(proc.wait(timeout=5), 0)
+                return
+            if fault == "crash":
+                os.kill(int(bridge_pid.read_text()), signal.SIGTERM)
+            else:
+                os.kill(int(old), signal.SIGSTOP)
             until(lambda: not Path("/proc", old.strip()).exists())
-            (run / "inference_start.signal").touch()
-            until(lambda: inf.read_text() != old)
+            # The supervisor must retry without another request from Android.
+            until(lambda: inf.read_text().strip() and inf.read_text() != old)
+            self.assertTrue(Path("/proc", ble.read_text().strip()).exists())
             proc.terminate()
             self.assertEqual(proc.wait(timeout=5), 0)
             for pid in (inf, ble, bridge_pid):

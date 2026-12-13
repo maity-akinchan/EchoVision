@@ -17,7 +17,21 @@ EDGE_DIR="$(realpath "$SCRIPT_DIR/../edge")"
 SRC_DIR="$EDGE_DIR/src"
 CONFIG_DIR="$HOME/.config/echovision"
 VENV_DIR="$HOME/.venv/echovision"
-LOG_FILE="/tmp/echovision_install.log"
+LOG_FILE="$CONFIG_DIR/install.log"
+if [[ ${1:-} == --check ]]; then exec bash "$SCRIPT_DIR/check_pi.sh"; fi
+[[ $# == 0 ]] || { echo "Usage: bash $0 [--check]"; exit 2; }
+[[ $EUID != 0 ]] || { echo "Run as the service user, without sudo. The installer calls sudo as needed."; exit 1; }
+[[ $(uname -m) == aarch64 && -d /run/systemd/system ]] || {
+    echo "Requires 64-bit ARM Linux with systemd. Use --check for diagnostics."
+    exit 1
+}
+USER=$(id -un)
+[[ "$SRC_DIR" =~ ^/[a-zA-Z0-9_./-]+$ && "$HOME" =~ ^/[a-zA-Z0-9_./-]+$ ]] || {
+    echo "Use a checkout and home path without spaces or special characters"
+    exit 1
+}
+sudo -v
+export UV_CONCURRENT_DOWNLOADS=1 UV_CONCURRENT_INSTALLS=1 OPENBLAS_NUM_THREADS=1
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 ok()     { echo -e "  ${GREEN}[OK]${NC}      $*"; }
@@ -44,25 +58,12 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "0/6  Swap"
 # ─────────────────────────────────────────────────────────────────────────────
-if $IS_DIETPI; then
-    if swapon --show 2>/dev/null | grep -q .; then
-        ok "Swap active ($(free -m | awk '/Swap:/{print $2}') MB)"
-    else
-        warn "No swap detected — enable via: dietpi-config > Performance Options > Zram"
-    fi
+if swapon --noheadings --show | grep . >/dev/null; then
+    ok "Swap active"
 else
-    SFILE="/etc/dphys-swapfile"
-    if grep -q "CONF_SWAPSIZE=" "$SFILE" 2>/dev/null; then
-        csw=$(grep "CONF_SWAPSIZE=" "$SFILE" | grep -o '[0-9]*')
-        if [ "${csw:-0}" -lt 512 ]; then
-            act "Bumping swap to 512 MB"
-            sudo sed -i 's/CONF_SWAPSIZE=.*/CONF_SWAPSIZE=512/' "$SFILE"
-            sudo dphys-swapfile setup; sudo dphys-swapfile swapon
-        else ok "Swap ${csw} MB"; fi
-    fi
+    warn "No swap detected. Consider zram on a 512 MB board."
 fi
 
-# ─────────────────────────────────────────────────────────────────────────────
 hdr "1/6  System Packages (apt — zero compilation)"
 # ─────────────────────────────────────────────────────────────────────────────
 pkg_ok() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
@@ -79,7 +80,7 @@ chk() {
 chk "Python 3"           python3
 
 # Camera (system python3-picamera2 avoids pip picamera2 build)
-chk "Camera"             libcamera-apps-lite libcamera-dev libcamera-v4l2 python3-picamera2 libzbar0
+chk "Camera"             libcamera-v4l2 libcamera-tools python3-picamera2 libzbar0
 
 # GPIO — pre-built .deb for lgpio C extension
 chk "GPIO"               python3-lgpio
@@ -123,7 +124,7 @@ else
 fi
 
 ASOUND="$HOME/.asoundrc"
-if grep -q "pcm.!default" "$ASOUND" 2>/dev/null; then ok "~/.asoundrc present"
+if [[ -e "$ASOUND" ]]; then ok "~/.asoundrc present"
 else
     act "Writing ~/.asoundrc (BCM PWM default output)"
     cat > "$ASOUND" << 'EOF'
@@ -138,6 +139,7 @@ amixer -q sset PCM 50% 2>/dev/null && ok "ALSA PCM volume 50%" \
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "3/6  Python venv (uv, pre-built wheels only)"
 # ─────────────────────────────────────────────────────────────────────────────
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 # Ensure uv is available
 if ! command -v uv &>/dev/null; then
     act "Installing uv"
@@ -146,79 +148,21 @@ fi
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 ok "uv $(uv --version)"
 
-# Packages to verify inside venv
-VERIFY_PKGS=(ai_edge_litert cv2 bless bleak cryptography)
+if [[ ! -x "$VENV_DIR/bin/python3" ]]; then
+    uv venv "$VENV_DIR" --python /usr/bin/python3 --system-site-packages
+fi
+uv pip install --python "$VENV_DIR/bin/python3" --only-binary :all: -r "$EDGE_DIR/requirements-pi.txt"
+"$VENV_DIR/bin/python3" -c 'import cv2, gpiozero, pyzbar.pyzbar, cryptography; from ai_edge_litert.interpreter import Interpreter; from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions'
+for tool in libcamerify bt-agent systemd-notify; do
+    command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
+done
 
-VENV_OK=true
-[ ! -f "$VENV_DIR/bin/python3" ] && VENV_OK=false
-if $VENV_OK; then
-    for pkg in "${VERIFY_PKGS[@]}"; do
-        "$VENV_DIR/bin/python3" -c "import $pkg" 2>/dev/null || { VENV_OK=false; break; }
-    done
+hdr "4/6  ML Models"
+mkdir -p "$EDGE_DIR/../models"
+if ! find "$EDGE_DIR/models" "$EDGE_DIR/../models" -name '*.tflite' -size +8c -print -quit 2>/dev/null | grep . >/dev/null; then
+    warn "No weights detected. Supply main/models/yolo11n_float16.tflite before inference."
 fi
 
-if $VENV_OK; then
-    # Also check pyzbar (may be in venv)
-    "$VENV_DIR/bin/python3" -c "import pyzbar" 2>/dev/null || VENV_OK=false
-fi
-
-if $VENV_OK; then
-    ok "Python venv healthy — all packages present"
-else
-    act "Creating/repairing venv at $VENV_DIR"
-
-    # --system-site-packages: inherits apt packages (python3-lgpio, python3-gpiozero,
-    # python3-picamera2, python3-pil, python3-dbus, python3-gi) — zero compilation.
-    if [ ! -f "$VENV_DIR/bin/python3" ]; then
-        uv venv "$VENV_DIR" --python python3 --system-site-packages
-    fi
-
-    echo ""
-    echo "  Installing pip packages (all pre-built wheels or pure Python):"
-
-    # ai-edge-litert (LiteRT): Google's successor to tflite-runtime. Has native Python 3.13 wheels.
-    echo "  → ai-edge-litert (Google aarch64 wheel)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "ai-edge-litert"
-
-    # OpenCV headless: manylinux aarch64 wheel — NO compilation
-    echo "  → opencv-python-headless (manylinux aarch64 wheel)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "opencv-python-headless" "numpy<2"
-
-    # BLE stack: pure Python — NO compilation
-    echo "  → bleak + bless (pure Python BLE)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "bleak" \
-        "bless"
-
-    # GPIO + Security + Imaging
-    echo "  → gpiozero, cryptography, Pillow"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "gpiozero==2.0.1" \
-        "cryptography" \
-        "Pillow"
-
-    # pyzbar: pure Python (ctypes → system libzbar0) — NO compilation
-    echo "  → pyzbar (pure Python, uses system libzbar0)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "pyzbar"
-
-    ok "pip packages installed — zero compilation used"
-fi
-
-# # ─────────────────────────────────────────────────────────────────────────────
-# hdr "4/6  ML Models"
-# # ─────────────────────────────────────────────────────────────────────────────
-# MODELS_DIR="$EDGE_DIR/models"
-# if find "$MODELS_DIR" -name "*.tflite" 2>/dev/null | grep -q .; then
-#     ok "Models present ($(find "$MODELS_DIR" -name "*.tflite" | wc -l) .tflite file(s))"
-# else
-#     act "Downloading ML models"
-#     bash "$SCRIPT_DIR/download_models.sh"
-# fi
-
-# ─────────────────────────────────────────────────────────────────────────────
 hdr "5/6  Bluetooth"
 # ─────────────────────────────────────────────────────────────────────────────
 BT_CONF="/etc/bluetooth/main.conf"
@@ -275,29 +219,14 @@ write_unit() {
         ok "$unit (unchanged)"
     else
         act "$unit"
-        sudo cp "$tmp" "$dest"
+        sudo install -m 0644 "$tmp" "$dest"
         RELOAD=true
     fi
     rm -f "$tmp"
 }
 
-write_unit "echovision.service" "[Unit]
-Description=EchoVision Edge (Bash supervisor)
-After=network-online.target bluetooth.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=$USER
-ExecStart=/bin/bash $BOOT_SH
-Restart=on-failure
-RestartSec=10
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target"
-
+unit=$(sed -e "s|@USER@|$USER|g" -e "s|@BOOT@|$BOOT_SH|g" "$EDGE_DIR/echovision.service.in")
+write_unit "echovision.service" "$unit"
 
 write_unit "echovision-pairing.service" "[Unit]
 Description=EchoVision QR Pairing (one-shot)
@@ -330,10 +259,10 @@ if $RELOAD; then
 fi
 
 # Ensure user is in necessary groups for hardware access without sudo (fixes GPIO/camera permission denied)
-act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth)"
-for grp in gpio video render i2c bluetooth; do
+act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth, audio)"
+for grp in gpio video render i2c bluetooth audio; do
     if getent group "$grp" >/dev/null 2>&1; then
-        sudo usermod -a -G "$grp" "$USER" 2>/dev/null || true
+        sudo usermod -a -G "$grp" "$USER"
     fi
 done
 
@@ -342,7 +271,7 @@ echo "╔═══════════════════════�
 echo "║   EchoVision Setup Complete ✓  (zero compilation)              ║"
 echo "╠══════════════════════════════════════════════════════════════════╣"
 echo "║ Venv     : ~/.venv/echovision  (--system-site-packages)        ║"
-echo "║ Log      : /tmp/echovision_install.log                         ║"
+echo "║ Log      : ~/.config/echovision/install.log                         ║"
 echo "╠══════════════════════════════════════════════════════════════════╣"
 echo "║ Quick start (test before enabling at boot):                    ║"
 echo "║   sudo systemctl start bluetooth                               ║"
