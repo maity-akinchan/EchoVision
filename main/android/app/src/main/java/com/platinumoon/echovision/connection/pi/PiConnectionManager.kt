@@ -12,6 +12,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.juul.kable.*
+import com.platinumoon.echovision.p2p.readBlock
 import com.platinumoon.echovision.MainActivity
 import com.platinumoon.echovision.data.db.EchoVisionDatabase
 import com.platinumoon.echovision.data.db.ErrorLog
@@ -61,6 +62,8 @@ object PiConnectionManager {
     private var connectionJob: Job? = null
     private val connectionMutex = Mutex()
     
+    private var streamListener: java.net.ServerSocket? = null
+    private var streamPeer: java.net.Socket? = null
     private var streamServerJob: Job? = null
     private val _lastLiveBitmap = MutableStateFlow<Bitmap?>(null)
     val lastLiveBitmap: StateFlow<Bitmap?> = _lastLiveBitmap.asStateFlow()
@@ -94,6 +97,10 @@ object PiConnectionManager {
 
     // ── Init ──────────────────────────────────────────────────────────────────
     fun init(context: Context) {
+        if (unifiedProcessor != null) {
+            connect()
+            return
+        }
         appContext = context.applicationContext
         if (p2pManager == null) {
             p2pManager = P2pManager()
@@ -115,6 +122,21 @@ object PiConnectionManager {
 
         // Initialize ML Kit Pipeline (OCR, Document Scanner, future processors)
         OcrProcessor.init(context)
+        val preferences = PreferencesManager.getInstance(context.applicationContext)
+        scope.launch {
+            preferences.ocrScript.collect { script ->
+                OcrProcessor.setScript(when (script) {
+                    "latin" -> OcrProcessor.Script.LATIN
+                    "devanagari" -> OcrProcessor.Script.DEVANAGARI
+                    else -> OcrProcessor.Script.AUTO
+                })
+            }
+        }
+        scope.launch {
+            preferences.docScannerAutoOcr.collect {
+                com.platinumoon.echovision.ml.DocumentScannerManager.autoOcrEnabled = it
+            }
+        }
         // Initialize EnvironmentContextRepository (Room DB load)
         com.platinumoon.echovision.data.EnvironmentContextRepository.init(context)
         OcrProcessor.onTextDetected = { text -> sendTtsCommand(text) }
@@ -168,10 +190,11 @@ object PiConnectionManager {
 
     // ── Connect with exponential backoff ──────────────────────────────────────
     fun connect() {
+        if (appContext == null) return
         if (_connectionStatus.value == "Connected" || _connectionStatus.value == "Connecting…") return
         scope.launch {
             connectionMutex.withLock {
-                connectionJob?.cancelAndJoin()
+                if (connectionJob?.isActive == true) return@withLock
 
                 // Disconnect old peripheral cleanly if exists
                 try {
@@ -234,6 +257,8 @@ object PiConnectionManager {
                                         val prefs = PreferencesManager.getInstance(requireNotNull(appContext))
                                         val settings = JSONObject().apply {
                                             put("language", prefs.language.first())
+                                            put("auto_ocr_enabled", prefs.autoOcrEnabled.first())
+                                            put("live_stream", streamServerJob?.isActive == true)
                                             getLocalIpAddress()?.let { put("stream_host", it) }
                                         }
                                         writeMutex.withLock {
@@ -243,7 +268,12 @@ object PiConnectionManager {
                                             val update = JSONObject().put("action", "update_settings").put("data", settings)
                                             writeMessage(device, update.toString())
                                         }
-                                        if (prefs.edgeInferenceEnabled.first()) startEngines()
+                                        val mode = prefs.inferenceMode.first()
+                                        if (mode == "mixed_inference") {
+                                            if (prefs.edgeInferenceEnabled.first()) startEngines()
+                                        } else {
+                                            setLiveStreamMode(true, mode)
+                                        }
                                         device.state.first { it is State.Disconnected }
                                     } finally {
                                         coroutineContext.cancelChildren()
@@ -449,6 +479,7 @@ object PiConnectionManager {
     private suspend fun heartbeatWatchdog() {
         while (true) {
             delay(5_000)
+            if (_connectionStatus.value == "Connected") sendCommand("PING")
             val elapsed = System.currentTimeMillis() - _lastHeartbeatMs.value
             if (_lastHeartbeatMs.value > 0 && elapsed > HEARTBEAT_TIMEOUT_MS) {
                 if (!_standaloneMode.value) {
@@ -615,13 +646,13 @@ object PiConnectionManager {
         faceEngine?.setLanguage(locale)
     }
 
-    fun setLiveStreamMode(enabled: Boolean) {
+    fun setLiveStreamMode(enabled: Boolean, selectedMode: String? = null) {
         val prefs = PreferencesManager.getInstance(appContext ?: return)
-        val mode = runBlocking { prefs.inferenceMode.first() }
+        val mode = selectedMode ?: runBlocking { prefs.inferenceMode.first() }
         val isEdgeInference = (mode == "mixed_inference")
         val isFullAndroidInference = (mode == "full_android_inference")
 
-        if (enabled && isEdgeInference && _enginesRunning.value != "true" && _enginesRunning.value != "starting") {
+        if (enabled && _enginesRunning.value != "true" && _enginesRunning.value != "starting") {
             startEngines()
         }
         
@@ -646,30 +677,45 @@ object PiConnectionManager {
         _activeFeature.value = if (enabled) "Hub Inference (Live)" else "Edge Inference"
     }
 
+    @Synchronized
     private fun startBackgroundStreamServer(isFullAndroidInference: Boolean) {
         if (streamServerJob?.isActive == true) return
         streamServerJob = scope.launch {
             try {
-                java.net.ServerSocket().apply {
-                    reuseAddress = true
-                    bind(java.net.InetSocketAddress("0.0.0.0", 8989))
-                    soTimeout = 0
-                }.use { server ->
+                java.net.ServerSocket().use { server ->
+                    synchronized(this@PiConnectionManager) {
+                        ensureActive()
+                        server.reuseAddress = true
+                        server.bind(java.net.InetSocketAddress(8989))
+                        streamListener = server
+                    }
                     while (isActive) {
                         try {
-                            val socket = server.accept()
-                            socket.use { sock ->
+                            server.accept().use { sock ->
+                                synchronized(this@PiConnectionManager) {
+                                    ensureActive()
+                                    streamPeer = sock
+                                }
+                                sock.soTimeout = 5000
                                 val input = java.io.DataInputStream(sock.getInputStream())
                                 while (isActive) {
-                                    val len = input.readInt()
-                                    if (len <= 0 || len > 5_000_000) continue
-                                    val buf = ByteArray(len)
-                                    input.readFully(buf)
-                                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(buf, 0, len)
+                                    val buf = input.readBlock(5_000_000)
+                                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    android.graphics.BitmapFactory.decodeByteArray(buf, 0, buf.size, bounds)
+                                    require(bounds.outMimeType == "image/jpeg")
+                                    require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096)
+                                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(buf, 0, buf.size)
                                     if (bitmap != null) {
+                                        ensureActive()
                                         _lastLiveBitmap.value = bitmap
-                                        // Forward to unified processor for Gemini/ML-Kit
-                                        unifiedProcessor?.processFrame(bitmap, "live_stream")
+                                        // The processor owns its copy. Compose retains the original.
+                                        unifiedProcessor?.let { processor ->
+                                            if (!processor.isProcessing.value) {
+                                                bitmap.copy(Bitmap.Config.ARGB_8888, false)?.let {
+                                                    processor.processFrame(it, "live_stream")
+                                                }
+                                            }
+                                        }
                                         if (isFullAndroidInference) {
                                             unifiedProcessor?.onAutoAgentTick()
                                         }
@@ -687,10 +733,14 @@ object PiConnectionManager {
         }
     }
 
+    @Synchronized
     private fun stopBackgroundStreamServer() {
         streamServerJob?.cancel()
         streamServerJob = null
-        _lastLiveBitmap.value?.recycle()
+        runCatching { streamPeer?.close() }
+        runCatching { streamListener?.close() }
+        streamPeer = null
+        streamListener = null
         _lastLiveBitmap.value = null
     }
 
@@ -821,6 +871,8 @@ object PiConnectionManager {
     private const val NOTIF_ID_STANDALONE = 1001
 
     fun shutdown() {
+        stopBackgroundStreamServer()
+        appContext = null
         scope.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         connectionJob = null

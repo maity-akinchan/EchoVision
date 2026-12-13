@@ -100,12 +100,15 @@ fun LiveStreamScreen() {
         }
     }
 
+    DisposableEffect(inferenceEngine) {
+        onDispose { inferenceEngine.shutdown() }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             if (currentIsLiveStreaming) {
                 PiConnectionManager.setLiveStreamMode(false)
             }
-            inferenceEngine.shutdown()
         }
     }
 

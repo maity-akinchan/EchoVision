@@ -51,6 +51,8 @@ fun SettingsScreen(onNavigateToAdvanced: () -> Unit, onForgetDevice: () -> Unit 
     // Inference mode
     val inferenceMode by prefs.inferenceMode.collectAsState(initial = "mixed_inference")
     
+    val script by prefs.ocrScript.collectAsState(initial = "auto")
+    val scanOcr by prefs.docScannerAutoOcr.collectAsState(initial = true)
     // Option 1 Specific Settings
     val inferenceDelayPref by prefs.inferenceDelay.collectAsState(initial = 0.05f)
     val autoOcrEnabled by prefs.autoOcrEnabled.collectAsState(initial = true)
@@ -114,18 +116,18 @@ fun SettingsScreen(onNavigateToAdvanced: () -> Unit, onForgetDevice: () -> Unit 
                         scope.launch { prefs.set(PreferenceKeys.INFERENCE_MODE, mode.id) }
                         when (mode.id) {
                             "mixed_inference" -> {
-                                PiConnectionManager.setLiveStreamMode(false) // Only on demand via LiveStreamScreen
+                                PiConnectionManager.setLiveStreamMode(false, mode.id) // Only on demand via LiveStreamScreen
                                 PiConnectionManager.sendCommand("""{"action":"update_settings","data":{"inference_running":true}}""")
                             }
                             "full_android_inference" -> {
-                                PiConnectionManager.setLiveStreamMode(true) // Always stream for Gemini
+                                PiConnectionManager.setLiveStreamMode(true, mode.id) // Always stream for Gemini
                                 val currentKey = prefs.getGeminiApiKey()
                                 if (currentKey.isNullOrBlank()) {
                                     showGeminiKeyDialog = true
                                 }
                             }
                             "android_as_edge" -> {
-                                PiConnectionManager.setLiveStreamMode(true) // Always stream for local ML Kit
+                                PiConnectionManager.setLiveStreamMode(true, mode.id) // Always stream for local ML Kit
                             }
                         }
                     },
@@ -152,6 +154,24 @@ fun SettingsScreen(onNavigateToAdvanced: () -> Unit, onForgetDevice: () -> Unit 
         }
 
         // ── Option 1 Settings (Only visible if Option 1 is selected) ────────
+        Text("Text recognition", style = MaterialTheme.typography.titleMedium)
+        listOf("auto" to "Automatic", "latin" to "Latin", "devanagari" to "Devanagari").forEach { (id, label) ->
+            Row(Modifier.fillMaxWidth().clickable {
+                scope.launch { prefs.set(PreferenceKeys.OCR_SCRIPT, id) }
+            }, verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = script == id, onClick = {
+                    scope.launch { prefs.set(PreferenceKeys.OCR_SCRIPT, id) }
+                })
+                Text(label)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Read scanned documents", Modifier.weight(1f))
+            Switch(checked = scanOcr, onCheckedChange = { enabled ->
+                scope.launch { prefs.set(PreferenceKeys.DOC_SCANNER_AUTO_OCR, enabled) }
+            })
+        }
+
         if (inferenceMode == "mixed_inference") {
             Card(
                 modifier = Modifier.fillMaxWidth(),

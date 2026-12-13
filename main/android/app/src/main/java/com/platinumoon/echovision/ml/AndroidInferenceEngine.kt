@@ -148,6 +148,7 @@ class AndroidInferenceEngine(
      * Run dynamic detection/classification on a bitmap frame.
      * Returns list of detections with label, confidence, bounding box, direction, and proximity.
      */
+    @Synchronized
     fun detectObjects(bitmap: Bitmap): List<Detection> {
         val interpreter = yoloInterpreter ?: return emptyList()
 
@@ -498,6 +499,7 @@ class AndroidInferenceEngine(
         return result
     }
 
+    @Synchronized
     fun shutdown() {
         yoloInterpreter?.close()
         yoloInterpreter = null

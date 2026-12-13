@@ -305,19 +305,13 @@ class InferenceEngine:
     # ── OCR frame capture (on-demand, sent to Android for ML Kit processing) ──
     def _capture_ocr_frame(self):
         """Capture a high-res frame and save for P2P transfer to Android.
-        Upscales the frame 2× before saving to improve ML Kit text detection on
-        small/fine text (product labels, form fields, street signs, etc.).
         Uses the threaded frame buffer to avoid race conditions with cap.read().
         """
         try:
-            if not self._frame_buffer:
-                log.warning("OCR capture failed: no frame in buffer")
-                return
-            _, frame = self._frame_buffer[0]
-            # 2.0× upscale: improves ML Kit accuracy for fine print
-            h, w = frame.shape[:2]
-            if w < 1600:
-                frame = cv2.resize(frame, (int(w * 2.0), int(h * 2.0)), interpolation=cv2.INTER_LINEAR)
+            ok, frame = self._safe_read()
+            if not ok:
+                raise RuntimeError("No fresh camera frame")
+            # Send native resolution. Android scales small text once before OCR.
             path = publish("ocr_frame", frame, 95)
             log.info(f"OCR frame saved: {path}")
             # Notify ble_server to trigger Android to open the receiver
@@ -334,15 +328,10 @@ class InferenceEngine:
         Similar to OCR but uses trigger '4' (doc_scan_ready) and higher JPEG quality.
         """
         try:
-            if not self._frame_buffer:
-                log.warning("Doc scan capture failed: no frame in buffer")
-                return
-            _, frame = self._frame_buffer[0]
-            # 2.0× upscale using fast linear interpolation to prevent Pi CPU crashes
-            h, w = frame.shape[:2]
-            if w < 1600:
-                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR)
-            
+            ok, frame = self._safe_read()
+            if not ok:
+                raise RuntimeError("No fresh camera frame")
+            # Send native resolution. Android scales small text once before OCR.
             path = publish("doc_scan_frame", frame, 95)
             log.info(f"Doc scan frame saved: {path}")
             try:
@@ -756,6 +745,7 @@ class InferenceEngine:
                 age = time.time() - ts
                 if age > 5.0:
                     log.warning(f"Frame is stale ({age:.1f}s old). Camera worker might be stuck or failing.")
+                    return False, None
                 return True, frame
             time.sleep(0.1)
         return False, None
@@ -871,7 +861,7 @@ class InferenceEngine:
         # inference/TTS loop. Connection failures are throttled in
         # _handle_live_stream so detections keep running even when Android's
         # preview receiver is not open.
-        if self.settings.get("live_stream", False):
+        if self.android_connected and self.settings.get("live_stream", False):
             self._handle_live_stream()
         elif self._stream_sock is not None:
             try: self._stream_sock.close()
@@ -942,7 +932,7 @@ class InferenceEngine:
             self._run_general_detector(frame, delay)
 
         # ── Auto-OCR: capture frame every N-th inference cycle ─────────────
-        if self.settings.get("auto_ocr_enabled", True):
+        if self.android_connected and self.settings.get("auto_ocr_enabled", True):
             self._auto_ocr_frame_counter += 1
             interval = max(3, self.settings.get("ocr_scan_interval", 5))
             now_ocr = time.time()

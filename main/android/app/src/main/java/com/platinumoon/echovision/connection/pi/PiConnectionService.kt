@@ -28,7 +28,6 @@ class PiConnectionService : Service() {
         }
         
         PiConnectionManager.init(this)
-        PiConnectionManager.connect()
         return START_STICKY
     }
 

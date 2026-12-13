@@ -55,6 +55,7 @@ class BLEServer:
         self.connected = False
         self.server = None
         self.decoder = Decoder()
+        self.last_contact = 0.0
         self.updating = False
         self.outgoing = asyncio.Queue(maxsize=32)
         self._ble_mac = None  # MAC of currently connected Android device
@@ -165,7 +166,9 @@ class BLEServer:
                 log.warning("Rate limit exceeded for BLE commands, dropping message")
                 return raw
                 
-            log.info(f"RX from Android: {val}")
+            self.last_contact = time.monotonic()
+            if val == "PING":
+                return
 
             if val == "CONNECT":
                 self.connected = True
@@ -383,6 +386,13 @@ class BLEServer:
     async def _heartbeat(self):
         while True:
             await asyncio.sleep(5)
+            if self.connected and time.monotonic() - self.last_contact > 20:
+                self.connected = False
+                try:
+                    self._cmd_w.write('{"action":"set_connected","connected":false}\n')
+                    self._cmd_w.flush()
+                except OSError:
+                    log.warning("Could not notify inference of session expiry")
             if self.connected:
                 self._notify(TX_UUID, json.dumps(
                     {"type": "heartbeat", "ts": int(time.time()), "v": EDGE_VERSION}))
