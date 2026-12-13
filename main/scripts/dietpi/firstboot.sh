@@ -39,21 +39,27 @@ fi
 cd "$state"
 grep -aq 'Raspberry Pi Zero 2' /proc/device-tree/model || { echo "Wrong board"; exit 1; }
 id dietpi >/dev/null
+if ! command -v git >/dev/null; then
+    apt-get update
+    apt-get install -y --no-install-recommends git ca-certificates
+fi
 echo '@BUNDLE_SHA@  /boot/firmware/echo.bundle' | sha256sum -c -
+# The firmware FAT mount may be root-only. Copy verified files to a readable staging area.
+install -m 0644 "$boot/echo.bundle" "$state/echo.bundle"
 if [[ ! -d source/.git ]]; then
-    git clone -b "$branch" "$boot/echo.bundle" source
+    git clone -b "$branch" "$state/echo.bundle" source
 fi
 test "$(git -C source rev-parse HEAD)" = '@COMMIT@'
 as_user() { runuser -u dietpi -- "$@"; }
 if [[ ! -d "$dest/.git" ]]; then
-    as_user git clone -b "$branch" "$boot/echo.bundle" "$dest"
+    as_user git clone -b "$branch" "$state/echo.bundle" "$dest"
 fi
 as_user git -C "$dest" remote set-url origin https://github.com/maity-akinchan/EchoVision.git
 as_user git -C "$dest" branch --set-upstream-to="origin/$branch" "$branch"
 as_user mkdir -p "$dest/main/models"
 if [[ -f "$boot/echo.tflite" ]]; then
     echo '@MODEL_SHA@  /boot/firmware/echo.tflite' | sha256sum -c -
-    as_user cp "$boot/echo.tflite" "$dest/main/models/yolo11n_float16.tflite"
+    as_user tee "$dest/main/models/yolo11n_float16.tflite" < "$boot/echo.tflite" >/dev/null
 fi
 /boot/dietpi/func/dietpi-set_hardware bluetooth enable
 bash source/main/scripts/install_pi_deps.sh --dietpi-first-boot
@@ -72,6 +78,7 @@ ctl.!default {
 ALSA
 install -m 0755 source/main/scripts/dietpi/audio-check.sh /usr/local/bin/echovision-audio-check
 systemctl enable --now bluetooth echovision
+sleep 10
 systemctl is-active --quiet echovision
 touch "$state/complete"
 echo "EchoVision installed at @COMMIT@. Test PWM after DietPi finishes rebooting."

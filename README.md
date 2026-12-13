@@ -6,6 +6,8 @@ EchoVision pairs a Raspberry Pi camera with an Android app. The Pi runs object d
 
 ## Raspberry Pi
 
+For a blank SD card, use the [DietPi image builder and PWM setup](docs/sd_card.md). It targets the Zero 2 W with BCM GPIO 18/19 (physical pins 12/35). The instructions below are for an existing OS.
+
 Use a 64-bit Bookworm installation with Raspberry Pi packages and a working camera. Run the installer as the intended service user with sudo access. It installs system packages, configures audio and writes systemd units.
 
 1. From the repository root, run `bash main/scripts/install_pi_deps.sh`. Log back in if your hardware group membership changed.

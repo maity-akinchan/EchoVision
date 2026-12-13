@@ -146,10 +146,11 @@ def build(args):
 
 
 def flash(image, target):
-    require(image.is_file(), "Input must be a regular image file")
-    run("mdir", "-i", boot_volume(image), "::/echo.bundle")
     device = target.resolve(strict=True)
     require(stat.S_ISBLK(device.stat().st_mode), "Expected a removable block device")
+    require(image.is_file(), "Input must be a regular image file")
+    run("mdir", "-i", boot_volume(image), "::/echo.bundle")
+
     def inspect():
         disk, = json.loads(run("lsblk", "-Jbp", "-o", "NAME,TYPE,RM,RO,SIZE,MOUNTPOINTS,MODEL", device))["blockdevices"]
         require(disk["type"] == "disk" and disk["rm"] and not disk["ro"], "Only writable removable whole disks are allowed")
