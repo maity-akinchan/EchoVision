@@ -13,3 +13,7 @@ main/android/app/out/
 main/android/app/reports/
 main/android/app/output-mapping.json
 
+
+# Private boot images contain device credentials
+*.img
+*.img.xz

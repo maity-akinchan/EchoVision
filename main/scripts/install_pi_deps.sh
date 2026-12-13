@@ -19,8 +19,13 @@ CONFIG_DIR="$HOME/.config/echovision"
 VENV_DIR="$HOME/.venv/echovision"
 LOG_FILE="$CONFIG_DIR/install.log"
 if [[ ${1:-} == --check ]]; then exec bash "$SCRIPT_DIR/check_pi.sh"; fi
+FIRST_BOOT=false
+if [[ ${1:-} == --dietpi-first-boot && $EUID == 0 && -f /boot/dietpi.txt ]]; then
+    FIRST_BOOT=true
+    shift
+fi
 [[ $# == 0 ]] || { echo "Usage: bash $0 [--check]"; exit 2; }
-[[ $EUID != 0 ]] || { echo "Run as the service user, without sudo. The installer calls sudo as needed."; exit 1; }
+$FIRST_BOOT || [[ $EUID != 0 ]] || { echo "Run as the service user, without sudo. The installer calls sudo as needed."; exit 1; }
 [[ $(uname -m) == aarch64 && -d /run/systemd/system ]] || {
     echo "Requires 64-bit ARM Linux with systemd. Use --check for diagnostics."
     exit 1
@@ -30,7 +35,15 @@ USER=$(id -un)
     echo "Use a checkout and home path without spaces or special characters"
     exit 1
 }
-sudo -v
+if $FIRST_BOOT; then
+    USER=dietpi
+    VENV_DIR=/home/dietpi/.venv/echovision
+    export DEBIAN_FRONTEND=noninteractive
+    as_root() { "$@"; }
+else
+    sudo -v
+    as_root() { sudo "$@"; }
+fi
 export UV_CONCURRENT_DOWNLOADS=1 UV_CONCURRENT_INSTALLS=1 OPENBLAS_NUM_THREADS=1
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -103,8 +116,8 @@ chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl util-linux co
 
 if [ ${#need[@]} -gt 0 ]; then
     act "Running apt-get install"
-    sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends "${need[@]}"
+    as_root apt-get update -qq
+    as_root apt-get install -y --no-install-recommends "${need[@]}"
     ok "apt install complete"
 else
     ok "All system packages present — skipping apt-get update"
@@ -117,14 +130,15 @@ hdr "2/6  Audio (ALSA / snd_bcm2835 PWM)"
 if lsmod | grep -q snd_bcm2835 2>/dev/null; then
     ok "snd_bcm2835 loaded"
 else
-    sudo modprobe snd_bcm2835 2>/dev/null || true
+    as_root modprobe snd_bcm2835 2>/dev/null || true
     lsmod | grep -q snd_bcm2835 \
         && ok "snd_bcm2835 loaded now" \
         || warn "snd_bcm2835 not loaded — enable PWM audio via dietpi-config > Sound Card"
 fi
 
 ASOUND="$HOME/.asoundrc"
-if [[ -e "$ASOUND" ]]; then ok "~/.asoundrc present"
+if $FIRST_BOOT; then ok "Using DietPi PWM configuration"
+elif [[ -e "$ASOUND" ]]; then ok "~/.asoundrc present"
 else
     act "Writing ~/.asoundrc (BCM PWM default output)"
     cat > "$ASOUND" << 'EOF'
@@ -139,20 +153,11 @@ amixer -q sset PCM 50% 2>/dev/null && ok "ALSA PCM volume 50%" \
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "3/6  Python venv (uv, pre-built wheels only)"
 # ─────────────────────────────────────────────────────────────────────────────
-export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-# Ensure uv is available
-if ! command -v uv &>/dev/null; then
-    act "Installing uv"
-    curl -LsSf https://astral.sh/uv/install.sh | sh
+if $FIRST_BOOT; then
+    runuser -u dietpi -- bash /home/dietpi/EchoVision/main/scripts/install_pi_python.sh /home/dietpi/EchoVision/main/edge
+else
+    bash "$SCRIPT_DIR/install_pi_python.sh" "$EDGE_DIR"
 fi
-export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-ok "uv $(uv --version)"
-
-if [[ ! -x "$VENV_DIR/bin/python3" ]]; then
-    uv venv "$VENV_DIR" --python /usr/bin/python3 --system-site-packages
-fi
-uv pip install --python "$VENV_DIR/bin/python3" --only-binary :all: -r "$EDGE_DIR/requirements-pi.txt"
-"$VENV_DIR/bin/python3" -c 'import cv2, gpiozero, pyzbar.pyzbar, cryptography; from ai_edge_litert.interpreter import Interpreter; from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions'
 for tool in libcamerify bt-agent systemd-notify; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
 done
@@ -170,8 +175,8 @@ if grep -q "^Class = 0x20041C" "$BT_CONF" 2>/dev/null; then
     ok "Bluetooth class set (0x20041C)"
 else
     act "Setting Bluetooth class to 0x20041C"
-    sudo sed -i 's/^#*\s*Class\s*=.*/Class = 0x20041C/' "$BT_CONF" 2>/dev/null || \
-        echo "Class = 0x20041C" | sudo tee -a "$BT_CONF" >/dev/null
+    as_root sed -i 's/^#*\s*Class\s*=.*/Class = 0x20041C/' "$BT_CONF" 2>/dev/null || \
+        echo "Class = 0x20041C" | as_root tee -a "$BT_CONF" >/dev/null
 fi
 systemctl is-active --quiet bluetooth 2>/dev/null \
     && ok "bluetooth.service running" \
@@ -180,7 +185,7 @@ systemctl is-active --quiet bluetooth 2>/dev/null \
 # Write D-Bus policy to allow non-root users to host the EchoVision BLE GATT server
 DBUS_POLICY="/etc/dbus-1/system.d/echovision_ble.conf"
 act "Writing D-Bus policy for EchoVision BLE"
-cat << 'EOF' | sudo tee "$DBUS_POLICY" >/dev/null
+cat << 'EOF' | as_root tee "$DBUS_POLICY" >/dev/null
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -193,7 +198,7 @@ cat << 'EOF' | sudo tee "$DBUS_POLICY" >/dev/null
   </policy>
 </busconfig>
 EOF
-sudo systemctl reload dbus 2>/dev/null || true
+as_root systemctl reload dbus 2>/dev/null || true
 ok "D-Bus policy written and reloaded"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -206,6 +211,10 @@ hdr "6/6  systemd Services (written, NOT enabled)"
 #   sudo systemctl enable echovision echovision-pairing
 
 VENV_PY="$VENV_DIR/bin/python3"
+if $FIRST_BOOT; then
+    SRC_DIR=/home/dietpi/EchoVision/main/edge/src
+    CONFIG_DIR=/home/dietpi/.config/echovision
+fi
 BOOT_SH="$SRC_DIR/bash/bootstrap.sh"
 RELOAD=false
 
@@ -219,7 +228,7 @@ write_unit() {
         ok "$unit (unchanged)"
     else
         act "$unit"
-        sudo install -m 0644 "$tmp" "$dest"
+        as_root install -m 0644 "$tmp" "$dest"
         RELOAD=true
     fi
     rm -f "$tmp"
@@ -247,14 +256,14 @@ WantedBy=multi-user.target"
 # Guard: disable and clean up any service accidentally enabled/created by older script versions
 if [ -f "/etc/systemd/system/echovision-p2p.service" ]; then
     act "Cleaning up obsolete echovision-p2p.service"
-    sudo systemctl stop echovision-p2p 2>/dev/null || true
-    sudo systemctl disable echovision-p2p 2>/dev/null || true
-    sudo rm -f "/etc/systemd/system/echovision-p2p.service"
+    as_root systemctl stop echovision-p2p 2>/dev/null || true
+    as_root systemctl disable echovision-p2p 2>/dev/null || true
+    as_root rm -f "/etc/systemd/system/echovision-p2p.service"
     RELOAD=true
 fi
 
 if $RELOAD; then
-    sudo systemctl daemon-reload
+    as_root systemctl daemon-reload
     ok "systemd reloaded"
 fi
 
@@ -262,7 +271,7 @@ fi
 act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth, audio)"
 for grp in gpio video render i2c bluetooth audio; do
     if getent group "$grp" >/dev/null 2>&1; then
-        sudo usermod -a -G "$grp" "$USER"
+        as_root usermod -a -G "$grp" "$USER"
     fi
 done
 

@@ -31,7 +31,8 @@ speak() {
     [ "$lang" = "hi" ] && voice="hi"
 
     # Set ALSA volume before speaking
-    timeout -k 1 3 amixer -q sset PCM "${vol}%" 2>/dev/null || true
+    timeout -k 1 3 amixer -q sset Headphone "${vol}%" 2>/dev/null ||
+        timeout -k 1 3 amixer -q sset PCM "${vol}%" 2>/dev/null || true
 
     # A stalled audio driver must not block the speech pipe indefinitely.
     if ! printf '%s\n' "$text" | timeout -k 2 45 espeak-ng -v "$voice" --stdin; then
