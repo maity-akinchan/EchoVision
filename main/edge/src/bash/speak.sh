@@ -42,10 +42,10 @@ log "TTS daemon started — reading from $TTS_PIPE"
 
 # Keep the pipe open by holding a write fd (prevents EOF on reader side
 # when the last writer closes, which would cause `cat` to exit).
-exec 3>"$TTS_PIPE"
+exec 3<>"$TTS_PIPE"
 
 # Read lines forever
-while IFS= read -r line <"$TTS_PIPE"; do
+while IFS= read -r line <&3; do
     [ -z "$line" ] && continue
     log "Speaking: $line"
     speak "$line"

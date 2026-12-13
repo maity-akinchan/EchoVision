@@ -9,8 +9,10 @@ Deps (ALL zero compilation):
   python3-gpiozero     — APT system package (apt: zero compilation)
   python3-lgpio        — APT system package (backend for gpiozero)
 """
+import settings_store
 import argparse, cv2, gc, json, logging, os, select, time, threading, subprocess
 from collections import deque
+from frames import publish
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
 
@@ -92,6 +94,7 @@ class InferenceEngine:
         # Open with O_RDWR to avoid blocking and seekability checks
         self._det_w = os.fdopen(os.open(a.detections, os.O_RDWR), "w")
         self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
+        self._pending_commands = b""
         self._cmd_fd = os.open(a.commands, os.O_RDONLY | os.O_NONBLOCK)
 
         # Camera Pipeline (Threaded acquisition)
@@ -137,20 +140,10 @@ class InferenceEngine:
 
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
-        try:
-            with open(self.sf) as f:
-                return {**DEFAULT, **json.load(f)}
-        except Exception:
-            return dict(DEFAULT)
+        return settings_store.load(self.sf, DEFAULT)
 
     def _save(self, patch):
-        s = self._load(); s.update(patch)
-        try:
-            with open(self.sf, "w") as f:
-                json.dump(s, f, indent=2)
-        except Exception as e:
-            log.warning(f"Settings save failed: {e}")
-        self.settings = s
+        settings_store.update(self.sf, DEFAULT, patch)
 
     def _check_settings(self):
         try:
@@ -278,13 +271,14 @@ class InferenceEngine:
         try:
             if not select.select([self._cmd_fd], [], [], 0)[0]:
                 return
-            data = os.read(self._cmd_fd, 4096).decode("utf-8", errors="ignore")
-            for line in data.strip().splitlines():
+            data = self._pending_commands + os.read(self._cmd_fd, 4096)
+            *lines, self._pending_commands = data.split(b"\n")
+            for line in lines:
                 try:
                     cmd = json.loads(line)
                     action = cmd.get("action", "")
                     if action == "update_settings":
-                        self._save(cmd.get("data", {}))
+                        self._check_settings()  # BLE persisted this patch before notifying us
                     elif action in ("recalibrate", "reset_motion_baseline"):
                         self.prev_frame = None
                     elif action == "set_language":
@@ -316,13 +310,7 @@ class InferenceEngine:
             h, w = frame.shape[:2]
             if w < 1600:
                 frame = cv2.resize(frame, (int(w * 2.0), int(h * 2.0)), interpolation=cv2.INTER_LINEAR)
-            ocr_dir = "/tmp/echovision"
-            os.makedirs(ocr_dir, exist_ok=True)
-            path = os.path.join(ocr_dir, "ocr_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            # Write path file for p2p_bridge to pick up
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            path = publish("ocr_frame", frame, 95)
             log.info(f"OCR frame saved: {path}")
             # Notify ble_server to trigger Android to open the receiver
             try:
@@ -347,12 +335,7 @@ class InferenceEngine:
             if w < 1600:
                 frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR)
             
-            doc_dir = "/tmp/echovision"
-            os.makedirs(doc_dir, exist_ok=True)
-            path = os.path.join(doc_dir, "doc_scan_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            path = publish("doc_scan_frame", frame, 95)
             log.info(f"Doc scan frame saved: {path}")
             try:
                 self._det_w.write(json.dumps({"type": "doc_scan_ready"}) + "\n")
@@ -367,12 +350,7 @@ class InferenceEngine:
         Unlike manual OCR (trigger '2'), this is silently fired every N-th frame when auto-OCR is enabled.
         """
         try:
-            ocr_dir = "/tmp/echovision"
-            os.makedirs(ocr_dir, exist_ok=True)
-            path = os.path.join(ocr_dir, "ocr_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            path = publish("auto_ocr_frame", frame, 85)
             # Signal BLE server with auto-OCR type
             try:
                 self._det_w.write(json.dumps({"type": "auto_ocr_ready"}) + "\n")
@@ -658,13 +636,13 @@ class InferenceEngine:
 
         # Send detections to BLE server regardless of connection state
         try:
-            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": True}) + "\n")
+            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": frame is not None and self.android_connected}) + "\n")
             self._det_w.flush()
         except Exception as e:
             log.warning(f"det pipe write: {e}")
 
         # Save person crop for P2P face recognition transfer AND V2 full frame continuously
-        if frame is not None:
+        if frame is not None and self.android_connected:
             persons = [d for d in dets if d["label"] == "person" and "box" in d]
             if persons:
                 self._save_person_crop(frame, persons[0])
@@ -741,10 +719,7 @@ class InferenceEngine:
                 log.debug("Crop save skipped: empty crop region")
                 return
             os.makedirs("/tmp/echovision", exist_ok=True)
-            path = "/tmp/echovision/person_crop.jpg"
-            cv2.imwrite(path, crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            path = publish("person_crop", crop, 85)
             log.debug(f"Person crop saved ({x2-x1}×{y2-y1}px) → {path}")
         except Exception as e:
             log.debug(f"Crop save error: {e}")
@@ -754,11 +729,7 @@ class InferenceEngine:
         Android uses this for simultaneous face recognition + OCR + scene understanding."""
         try:
             os.makedirs("/tmp/echovision", exist_ok=True)
-            path = "/tmp/echovision/full_frame.jpg"
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            # Write to a separate path file so p2p_bridge knows it's a full frame
-            with open("/tmp/.ev_full_frame_path", "w") as f:
-                f.write(path)
+            path = publish("full_frame", frame, 75)
         except Exception as e:
             log.debug(f"Full frame save error: {e}")
 

@@ -1,55 +1,17 @@
-# EchoVision Edge System
+# Edge operations
 
-The EchoVision Edge System is the software stack running on the wearable device (e.g., Raspberry Pi). It is responsible for real-time object detection, motion tracking, and communication with the Android Hub.
+The systemd unit runs `main/edge/src/bash/bootstrap.sh`. The supervisor owns the worker PIDs and holds a single-instance lock. It starts speech, Bluetooth management and BLE immediately. A core worker failure exits the supervisor so systemd can restart the service.
 
-## Core Components
+Android sends `start_engines` and `stop_engines` over BLE. The supervisor starts and stops inference and image transfer together. If either worker exits, it stops the other and reports the stopped state. Send another start request after correcting the issue. Follow the logs with `journalctl -u echovision -f`.
 
-The edge system consists of a lightweight coordinator and several independent Python processes, located in `main/edge/src/`:
+The service user's configuration lives under `~/.config/echovision`. The private runtime directory `/tmp/echovision` holds command, speech and detection pipes plus the latest pending JPEG of each type.
 
-### 1. `bash/bootstrap.sh` and `lua/main.lua`
-This is the **immutable** entry point of the system. The `bootstrap.sh` script launches the `main.lua` coordinator, ensuring that the device can always recover and update even if the main application is corrupted.
+## Signed updates
 
-**Responsibilities:**
-- Launches the Python components (`ble_server.py`, `inference.py`, `bt_manager.py`) via `main.lua`.
-- Restarts any component if it crashes.
-- Receives OTA signals from the BLE server.
-- Handles the OTA extraction, verification, and replacement of Python files, then restarts the system.
+Provision the trusted public key as `main/edge/ota_public.pem`. Keep the signing key off the Pi. Place one `ota_*.tar.gz` in the configuration directory before sending `ota_ready`. Each archive must contain the following files.
 
-### 2. Python Micro-Services (`main/edge/src/python/`)
-The main application logic is split into separate scripts to improve stability and avoid memory leaks:
+- `update/manifest.json` contains a nonempty `files` object mapping existing Python module filenames to lowercase SHA-256 hex digests.
+- `update/manifest.sig` contains the OpenSSL SHA-256 signature over the exact manifest bytes.
+- `update/files/<module>.py` contains each replacement, up to 2,000,000 bytes per file.
 
-#### Process 1: `ble_server.py`
-- Implements a GATT server using the `bless` library.
-- Handles incoming commands from the Android app (settings updates, recalibration, etc.).
-- Sends telemetry data, heartbeat, and detection triggers to the Android app.
-- Signals OTA readiness to the coordinator.
-
-#### Process 2: `inference.py`
-- Captures video from the camera (OpenCV/libcamera).
-- Implements a motion detection algorithm to save power (entering deep sleep when idle).
-- Runs object detection using TensorFlow Lite / LiteRT.
-- Supports multiple models (e.g., YOLOX, MobileNet V3).
-- Saves image crops of detected objects for transfer via the P2P bridge.
-
-#### Process 3: `bt_manager.py` & `p2p_bridge.py`
-- `bt_manager.py` manages the Bluetooth lifecycle and device pairing allowlist.
-- `p2p_bridge.py` transfers the high-resolution cropped images over Wi-Fi Direct when requested.
-
-## OTA Update Mechanism
-
-EchoVision uses a secure OTA update mechanism to keep the edge device software up to date.
-
-1.  **Trigger**: The Android app signals the edge device that an update is ready.
-2.  **Signal**: `ble_server.py` sends an `OTA_READY` command, and `main.lua` exits with code 42.
-3.  **Download**: `bootstrap.sh` initiates the update bundle download and extraction.
-4.  **Verification**: The received `.tar.gz` bundle contains a manifest and a signature. It verifies the signature using the developer's public key.
-5.  **Application**: If verified, the bundle is extracted. Files are updated, and any new `apt` or `pip` dependencies are installed via the update hooks.
-6.  **Restart**: `bootstrap.sh` restarts the system with the new code.
-
-## Supported Models
-
-The system is designed to support multiple TFLite models located in `main/edge/models/`.
--   **YOLOX**: Default model for high-accuracy object detection.
--   **MobileNet V3**: Lightweight model alternative.
-
-Models must be organized in directories containing the `.tflite` file and a `labels.txt` file.
+The installer checks signatures, hashes and Python syntax before replacing modules. It rejects extra files, links and install hooks. Deploy new modules through a full checkout first. The supervisor restores the backup on installation failure or a core worker exit in the first five seconds after restart. This check does not test camera or model readiness.

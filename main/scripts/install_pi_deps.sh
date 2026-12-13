@@ -79,7 +79,7 @@ chk() {
 chk "Python 3"           python3
 
 # Camera (system python3-picamera2 avoids pip picamera2 build)
-chk "Camera"             libcamera-apps-lite libcamera-dev python3-picamera2 libzbar0
+chk "Camera"             libcamera-apps-lite libcamera-dev libcamera-v4l2 python3-picamera2 libzbar0
 
 # GPIO — pre-built .deb for lgpio C extension
 chk "GPIO"               python3-lgpio
@@ -96,11 +96,9 @@ chk "Audio (ALSA + TTS)" alsa-utils espeak-ng espeak-ng-data
 # Bluetooth
 chk "Bluetooth"          bluez bluez-tools
 
-# Lua runtime + modules (coordinator + settings)
-chk "Lua"                lua5.4 lua-cjson
 
 # Network / misc tools
-chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl
+chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl util-linux coreutils
 
 if [ ${#need[@]} -gt 0 ]; then
     act "Running apt-get install"
@@ -284,7 +282,7 @@ write_unit() {
 }
 
 write_unit "echovision.service" "[Unit]
-Description=EchoVision Edge (Lua coordinator)
+Description=EchoVision Edge (Bash supervisor)
 After=network-online.target bluetooth.service
 Wants=network-online.target
 
@@ -304,6 +302,7 @@ WantedBy=multi-user.target"
 write_unit "echovision-pairing.service" "[Unit]
 Description=EchoVision QR Pairing (one-shot)
 After=echovision.service
+ConditionPathExists=!$CONFIG_DIR/device_secret.hex
 
 [Service]
 Type=oneshot
@@ -311,12 +310,10 @@ User=$USER
 ExecStart=$VENV_PY $SRC_DIR/python/qr_pairing.py
 StandardOutput=journal
 StandardError=journal
-ConditionPathExists=!$CONFIG_DIR/device_secret.hex
 
 [Install]
 WantedBy=multi-user.target"
 
-$RELOAD && sudo systemctl daemon-reload && ok "systemd reloaded"
 
 # Guard: disable and clean up any service accidentally enabled/created by older script versions
 if [ -f "/etc/systemd/system/echovision-p2p.service" ]; then
@@ -327,15 +324,11 @@ if [ -f "/etc/systemd/system/echovision-p2p.service" ]; then
     RELOAD=true
 fi
 
-for svc in echovision echovision-pairing echovision-bt-agent; do
-    if systemctl is-enabled --quiet "$svc" 2>/dev/null; then
-        warn "$svc was enabled — disabling (enable manually after testing)"
-        sudo systemctl disable "$svc" 2>/dev/null || true
-    fi
-done
-
-# Make all scripts executable
-chmod +x "$SRC_DIR/bash/"*.sh "$SRC_DIR/lua/"*.lua 2>/dev/null || true
+if $RELOAD; then
+    sudo systemctl daemon-reload
+    ok "systemd reloaded"
+fi
+chmod +x "$SRC_DIR/bash/"*.sh
 
 # Ensure user is in necessary groups for hardware access without sudo (fixes GPIO/camera permission denied)
 act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth)"

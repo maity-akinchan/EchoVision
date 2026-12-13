@@ -1,30 +1,10 @@
-# EchoVision Helper Scripts
+# Helper scripts
 
-The `main/scripts/` directory contains several bash scripts to assist with setup, installation, and maintenance of the EchoVision project.
+Run the scripts under `main/scripts` with Bash. Review their paths and device settings before use.
 
-## Available Scripts
-
-### 1. `install_pi_deps.sh`
-This script is used to install all necessary system and Python dependencies on the Raspberry Pi (Edge Device).
--   Installs `python3-pip`, `opencv-python`, `espeak-ng`, and other system utilities.
--   Installs Python libraries like `bless`, `numpy`, and `tflite_runtime`.
-
-
-### 3. `generate_signing_key.sh`
-Generates the RSA key pair used for signing and verifying OTA update bundles.
--   Generates a private key (should be kept secure by the developer).
--   Generates a public key (embedded in `bootstrap.py` for verification).
-
-### 4. `download_models.sh`
-Downloads the pre-trained TFLite models required for inference.
--   Downloads models like YOLOX and MobileNet V3.
--   Places them in the correct directory structure under `main/edge/models/`.
-
-## Usage
-To run any of these scripts, navigate to the `main/scripts/` directory and execute them via terminal:
-
-```bash
-cd main/scripts
-chmod +x install_pi_deps.sh
-./install_pi_deps.sh
-```
+- `install_pi_deps.sh` installs system packages, prepares the Python environment using uv and writes the service units. Existing service enablement is preserved.
+- `generate_signing_key.sh` creates an RSA key pair. Use a fresh private directory outside the checkout and provision only the public key on the Pi. See [signed updates](edge_system.md).
+- `download_models.sh` targets `main/models`. Check release availability and validate the downloaded weights before deployment.
+- `sync_models.sh` copies model assets to Android or the Pi. Check the target and credentials before syncing.
+- `download_android_models.sh` and `setup_local_llm.sh` help provision Android assets.
+- `cleanup_pi.sh` removes installed components. Review it before using it on a configured device.

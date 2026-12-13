@@ -14,6 +14,7 @@ Deps (ALL zero compilation):
   bleak==0.20.2  — pure Python BLE client (bless dependency)
   cryptography   — pre-built aarch64 wheel (for HMAC secret verification)
 """
+import settings_store
 import argparse, asyncio, json, logging, os, subprocess, threading, time
 from bless import BlessServer, GATTCharacteristicProperties, GATTAttributePermissions
 from cryptography.hazmat.primitives import hmac as crypto_hmac, hashes
@@ -77,22 +78,12 @@ class BLEServer:
 
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
-        try:
-            with open(self.sf) as f:
-                settings = {**DEFAULT, **json.load(f)}
-                # Apply verbose logging setting
-                if settings.get("verbose_logging"):
-                    logging.getLogger().setLevel(logging.DEBUG)
-                else:
-                    logging.getLogger().setLevel(logging.INFO)
-                return settings
-        except Exception:
-            return dict(DEFAULT)
+        settings = settings_store.load(self.sf, DEFAULT)
+        logging.getLogger().setLevel(logging.DEBUG if settings.get("verbose_logging") else logging.INFO)
+        return settings
 
     def _save(self, patch):
-        s = self._load(); s.update(patch)
-        with open(self.sf, "w") as f:
-            json.dump(s, f, indent=2)
+        settings_store.update(self.sf, DEFAULT, patch)
 
     # ── Paired MACs ────────────────────────────────────────────────────────────
     def _load_macs(self):
@@ -162,6 +153,8 @@ class BLEServer:
                 try: os.remove(self.pf)
                 except FileNotFoundError: pass
                 self.connected = False
+                self._cmd_w.write('{"action":"set_connected","connected":false}\n')
+                self._cmd_w.flush()
                 # Signal bt_manager.py to remove the BlueZ bond so device can re-pair cleanly
                 try:
                     os.makedirs(os.path.dirname(BT_FORGET_TRIGGER), exist_ok=True)
@@ -244,7 +237,9 @@ class BLEServer:
                     log.info("OTA signal written")
 
                 elif action == "start_engines":
-                    # Signal bootstrap.sh to launch inference + p2p + speak
+                    # A restarted inference worker needs the current BLE session state.
+                    self._cmd_w.write(json.dumps({"action": "set_connected", "connected": self.connected}) + "\n")
+                    self._cmd_w.flush()
                     log.info("start_engines received — writing inference_start.signal")
                     try:
                         with open("/tmp/echovision/inference_start.signal", "w") as f:
