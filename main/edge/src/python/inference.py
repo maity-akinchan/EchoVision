@@ -9,8 +9,11 @@ Deps (ALL zero compilation):
   python3-gpiozero     — APT system package (apt: zero compilation)
   python3-lgpio        — APT system package (backend for gpiozero)
 """
+from health import pulse
+import settings_store
 import argparse, cv2, gc, json, logging, os, select, time, threading, subprocess
 from collections import deque
+from frames import publish
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
 
@@ -46,6 +49,7 @@ def parse_args():
 
 class InferenceEngine:
     def __init__(self, a):
+        cv2.setNumThreads(1)
         self.a = a
         self.sf = os.path.join(a.config, "settings.json")
         self.settings = self._load()
@@ -65,7 +69,7 @@ class InferenceEngine:
         self.last_announce = 0.0
         self.last_motion = time.time()
         self.deep_sleep = False
-        self.android_connected = False
+        self.android_connected = os.path.exists(os.path.join(os.path.dirname(a.commands), "connected.signal"))
         # BUG 1 FIX: Track whether we've ever announced since startup.
         # Always announce the very first detection regardless of motion gate.
         self._first_detection_announced = False
@@ -92,6 +96,7 @@ class InferenceEngine:
         # Open with O_RDWR to avoid blocking and seekability checks
         self._det_w = os.fdopen(os.open(a.detections, os.O_RDWR), "w")
         self._tts_w = os.fdopen(os.open(a.tts, os.O_RDWR), "w")
+        self._pending_commands = b""
         self._cmd_fd = os.open(a.commands, os.O_RDONLY | os.O_NONBLOCK)
 
         # Camera Pipeline (Threaded acquisition)
@@ -121,11 +126,16 @@ class InferenceEngine:
                     # Rotate 90° clockwise (right) to correct physical camera mounting
                     frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
                     self._frame_buffer.append((time.time(), frame))
+                    self._reinit_count = 0
                     # Reset consecutive failure counter on success
                     if hasattr(self, '_cam_failures') and self._cam_failures > 0:
                         self._cam_failures = 0
                 else:
-                    time.sleep(0.01)
+                    self._cam_failures = getattr(self, "_cam_failures", 0) + 1
+                    if self._cam_failures >= 20:
+                        self._cam_failures = 0
+                        self._reinit_camera()
+                    time.sleep(0.1)
             except cv2.error as e:
                 log.warning(f"cap.read() cv2.error in worker: {e}")
                 self._cam_failures = getattr(self, '_cam_failures', 0) + 1
@@ -137,20 +147,10 @@ class InferenceEngine:
 
     # ── Settings ───────────────────────────────────────────────────────────────
     def _load(self):
-        try:
-            with open(self.sf) as f:
-                return {**DEFAULT, **json.load(f)}
-        except Exception:
-            return dict(DEFAULT)
+        return settings_store.load(self.sf, DEFAULT)
 
     def _save(self, patch):
-        s = self._load(); s.update(patch)
-        try:
-            with open(self.sf, "w") as f:
-                json.dump(s, f, indent=2)
-        except Exception as e:
-            log.warning(f"Settings save failed: {e}")
-        self.settings = s
+        settings_store.update(self.sf, DEFAULT, patch)
 
     def _check_settings(self):
         try:
@@ -206,11 +206,13 @@ class InferenceEngine:
         legacy_models_dir = os.path.abspath(os.path.join(base, "../../models"))
         model_candidates = [
             os.path.join(flat_models_dir, f"{name}.tflite"),
+            os.path.join(legacy_models_dir, f"{name}.tflite"),
             os.path.join(legacy_models_dir, name, f"{name}.tflite"),
             os.path.join(legacy_models_dir, f"{name}-tflite-float", f"{name}.tflite"),
         ]
         label_candidates = [
             os.path.join(flat_models_dir, f"{name}_labels.txt"),
+            os.path.join(legacy_models_dir, f"{name}_labels.txt"),
             os.path.join(legacy_models_dir, name, "labels.txt"),
             os.path.join(legacy_models_dir, f"{name}-tflite-float", "labels.txt"),
             os.path.join(flat_models_dir, "yolox_labels.txt"),
@@ -236,7 +238,7 @@ class InferenceEngine:
                 raise ValueError(f"{mp} is empty")
             if self.interpreter:
                 del self.interpreter; gc.collect()
-            self.interpreter = Interpreter(model_path=mp)
+            self.interpreter = Interpreter(model_path=mp, num_threads=1)
             self.interpreter.allocate_tensors()
             self.input_details  = self.interpreter.get_input_details()
             self.output_details = self.interpreter.get_output_details()
@@ -244,6 +246,8 @@ class InferenceEngine:
 
             # Dynamic shape analysis
             self.input_shape = self.input_details[0]["shape"]
+            if len(self.input_shape) != 4 or self.input_shape[0] != 1 or self.input_shape[3] != 3:
+                raise ValueError("Expected a single RGB image tensor")
             self.input_height = int(self.input_shape[1])
             self.input_width = int(self.input_shape[2])
             self.input_dtype = self.input_details[0]["dtype"]
@@ -259,9 +263,13 @@ class InferenceEngine:
                 if len(out_shape) == 2:
                     self.is_classifier = True
                 elif len(out_shape) == 3:
+                    if out_shape[0] != 1 or not 5 <= out_shape[1] <= 1024:
+                        raise ValueError("Expected YOLO channels before predictions")
                     self.is_modern_yolo = True
             elif num_outputs >= 3:
                 self.is_general_detector = True
+            if not (self.is_classifier or self.is_modern_yolo or self.is_general_detector):
+                raise ValueError("Unsupported model outputs")
 
             log.info(
                 f"Model loaded: {name} ({mp}, {size} bytes, width={self.input_width}, height={self.input_height}, "
@@ -278,13 +286,14 @@ class InferenceEngine:
         try:
             if not select.select([self._cmd_fd], [], [], 0)[0]:
                 return
-            data = os.read(self._cmd_fd, 4096).decode("utf-8", errors="ignore")
-            for line in data.strip().splitlines():
+            data = self._pending_commands + os.read(self._cmd_fd, 4096)
+            *lines, self._pending_commands = data.split(b"\n")
+            for line in lines:
                 try:
                     cmd = json.loads(line)
                     action = cmd.get("action", "")
                     if action == "update_settings":
-                        self._save(cmd.get("data", {}))
+                        self._check_settings()  # BLE persisted this patch before notifying us
                     elif action in ("recalibrate", "reset_motion_baseline"):
                         self.prev_frame = None
                     elif action == "set_language":
@@ -303,26 +312,14 @@ class InferenceEngine:
     # ── OCR frame capture (on-demand, sent to Android for ML Kit processing) ──
     def _capture_ocr_frame(self):
         """Capture a high-res frame and save for P2P transfer to Android.
-        Upscales the frame 2× before saving to improve ML Kit text detection on
-        small/fine text (product labels, form fields, street signs, etc.).
         Uses the threaded frame buffer to avoid race conditions with cap.read().
         """
         try:
-            if not self._frame_buffer:
-                log.warning("OCR capture failed: no frame in buffer")
-                return
-            _, frame = self._frame_buffer[0]
-            # 2.0× upscale: improves ML Kit accuracy for fine print
-            h, w = frame.shape[:2]
-            if w < 1600:
-                frame = cv2.resize(frame, (int(w * 2.0), int(h * 2.0)), interpolation=cv2.INTER_LINEAR)
-            ocr_dir = "/tmp/echovision"
-            os.makedirs(ocr_dir, exist_ok=True)
-            path = os.path.join(ocr_dir, "ocr_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            # Write path file for p2p_bridge to pick up
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            ok, frame = self._safe_read()
+            if not ok:
+                raise RuntimeError("No fresh camera frame")
+            # Send native resolution. Android scales small text once before OCR.
+            path = publish("ocr_frame", frame, 95)
             log.info(f"OCR frame saved: {path}")
             # Notify ble_server to trigger Android to open the receiver
             try:
@@ -338,21 +335,11 @@ class InferenceEngine:
         Similar to OCR but uses trigger '4' (doc_scan_ready) and higher JPEG quality.
         """
         try:
-            if not self._frame_buffer:
-                log.warning("Doc scan capture failed: no frame in buffer")
-                return
-            _, frame = self._frame_buffer[0]
-            # 2.0× upscale using fast linear interpolation to prevent Pi CPU crashes
-            h, w = frame.shape[:2]
-            if w < 1600:
-                frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR)
-            
-            doc_dir = "/tmp/echovision"
-            os.makedirs(doc_dir, exist_ok=True)
-            path = os.path.join(doc_dir, "doc_scan_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            ok, frame = self._safe_read()
+            if not ok:
+                raise RuntimeError("No fresh camera frame")
+            # Send native resolution. Android scales small text once before OCR.
+            path = publish("doc_scan_frame", frame, 95)
             log.info(f"Doc scan frame saved: {path}")
             try:
                 self._det_w.write(json.dumps({"type": "doc_scan_ready"}) + "\n")
@@ -367,12 +354,7 @@ class InferenceEngine:
         Unlike manual OCR (trigger '2'), this is silently fired every N-th frame when auto-OCR is enabled.
         """
         try:
-            ocr_dir = "/tmp/echovision"
-            os.makedirs(ocr_dir, exist_ok=True)
-            path = os.path.join(ocr_dir, "ocr_frame.jpg")
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            path = publish("auto_ocr_frame", frame, 85)
             # Signal BLE server with auto-OCR type
             try:
                 self._det_w.write(json.dumps({"type": "auto_ocr_ready"}) + "\n")
@@ -658,13 +640,13 @@ class InferenceEngine:
 
         # Send detections to BLE server regardless of connection state
         try:
-            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": True}) + "\n")
+            self._det_w.write(json.dumps({"type": "environment", "detections": dets, "has_frame": frame is not None and self.android_connected}) + "\n")
             self._det_w.flush()
         except Exception as e:
             log.warning(f"det pipe write: {e}")
 
         # Save person crop for P2P face recognition transfer AND V2 full frame continuously
-        if frame is not None:
+        if frame is not None and self.android_connected:
             persons = [d for d in dets if d["label"] == "person" and "box" in d]
             if persons:
                 self._save_person_crop(frame, persons[0])
@@ -741,10 +723,7 @@ class InferenceEngine:
                 log.debug("Crop save skipped: empty crop region")
                 return
             os.makedirs("/tmp/echovision", exist_ok=True)
-            path = "/tmp/echovision/person_crop.jpg"
-            cv2.imwrite(path, crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            with open("/tmp/.ev_crop_path", "w") as f:
-                f.write(path)
+            path = publish("person_crop", crop, 85)
             log.debug(f"Person crop saved ({x2-x1}×{y2-y1}px) → {path}")
         except Exception as e:
             log.debug(f"Crop save error: {e}")
@@ -754,11 +733,7 @@ class InferenceEngine:
         Android uses this for simultaneous face recognition + OCR + scene understanding."""
         try:
             os.makedirs("/tmp/echovision", exist_ok=True)
-            path = "/tmp/echovision/full_frame.jpg"
-            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            # Write to a separate path file so p2p_bridge knows it's a full frame
-            with open("/tmp/.ev_full_frame_path", "w") as f:
-                f.write(path)
+            path = publish("full_frame", frame, 75)
         except Exception as e:
             log.debug(f"Full frame save error: {e}")
 
@@ -777,30 +752,24 @@ class InferenceEngine:
                 age = time.time() - ts
                 if age > 5.0:
                     log.warning(f"Frame is stale ({age:.1f}s old). Camera worker might be stuck or failing.")
+                    return False, None
                 return True, frame
             time.sleep(0.1)
         return False, None
 
     @staticmethod
     def _open_camera():
-        """Open the camera WITHOUT cap.set() — libcamerify manages resolution
-        internally and cap.set() corrupts its buffer layout, causing
-        'Bad new number of rows in reshape' on the next cap.read().
-        Resolution is controlled via LIBCAMERA_WIDTH/HEIGHT env vars
-        (set by environment or bootstrap.sh) or defaults to the sensor's preferred mode."""
+        """Start with a modest capture size on the 512 MB Zero 2 W."""
         cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
-        
-        # Request a widescreen resolution for maximum peripheral vision. 
-        # If the camera doesn't support exactly 1280x720, it will pick the closest supported wide mode.
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        
         if not cap.isOpened():
-            log.warning("Camera open failed, retrying with default backend…")
+            cap.release()
             cap = cv2.VideoCapture(0)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            
+        if not cap.isOpened():
+            raise RuntimeError("No camera available through V4L2")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
         # Warm-up: libcamerify needs a few frames to stabilize
         time.sleep(1.5)
         for _ in range(10):
@@ -882,6 +851,8 @@ class InferenceEngine:
         while True:
             try:
                 self._step()
+                if self._frame_buffer and time.time() - self._frame_buffer[0][0] < 5:
+                    pulse("inference")
             except Exception as e:
                 log.error(f"Step error: {e}", exc_info=True); time.sleep(1.0)
 
@@ -892,7 +863,7 @@ class InferenceEngine:
         # inference/TTS loop. Connection failures are throttled in
         # _handle_live_stream so detections keep running even when Android's
         # preview receiver is not open.
-        if self.settings.get("live_stream", False):
+        if self.android_connected and self.settings.get("live_stream", False):
             self._handle_live_stream()
         elif self._stream_sock is not None:
             try: self._stream_sock.close()
@@ -909,6 +880,10 @@ class InferenceEngine:
             if not self.interpreter:
                 now = time.time()
                 if now - getattr(self, '_last_interp_err', 0) > 10.0:
+                    if self.android_connected:
+                        self._det_w.write(json.dumps({"type": "error", "code": "MODEL",
+                                                     "msg": self._model_error[:240]}) + "\n")
+                        self._det_w.flush()
                     detail = f" — {self._model_error}" if self._model_error else ""
                     log.error(f"Inference paused: interpreter not loaded{detail} (will suppress for 10s)")
                     self._last_interp_err = now
@@ -959,7 +934,7 @@ class InferenceEngine:
             self._run_general_detector(frame, delay)
 
         # ── Auto-OCR: capture frame every N-th inference cycle ─────────────
-        if self.settings.get("auto_ocr_enabled", True):
+        if self.android_connected and self.settings.get("auto_ocr_enabled", True):
             self._auto_ocr_frame_counter += 1
             interval = max(3, self.settings.get("ocr_scan_interval", 5))
             now_ocr = time.time()

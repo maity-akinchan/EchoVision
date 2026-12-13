@@ -9,6 +9,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -77,9 +78,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun <T> get(key: Preferences.Key<T>, default: T): T {
-        var result = default
-        ds.data.catch { emit(emptyPreferences()) }.collect { result = it[key] ?: default }
-        return result
+        return observe(key, default).first()
     }
 
     // ── Convenience accessors ────────────────────────────────────────────────
@@ -102,11 +101,12 @@ class PreferencesManager(private val context: Context) {
     // ── OCR / Document Scanner ────────────────────────────────────────────
     val autoOcrEnabled: Flow<Boolean> = observe(PreferenceKeys.AUTO_OCR_ENABLED, true)
     val ocrScanInterval: Flow<Int> = observe(PreferenceKeys.OCR_SCAN_INTERVAL, 5)
-    val ocrScript: Flow<String> = observe(PreferenceKeys.OCR_SCRIPT, "latin")
+    val ocrScript: Flow<String> = observe(PreferenceKeys.OCR_SCRIPT, "auto")
     val announcementVerbosity: Flow<String> = observe(PreferenceKeys.ANNOUNCEMENT_VERBOSITY, "normal")
     val docScannerAutoOcr: Flow<Boolean> = observe(PreferenceKeys.DOC_SCANNER_AUTO_OCR, true)
     /** Inference mode: "edge" | "mixed_smart" | "mixed_fixed" | "android" */
-    val inferenceMode: Flow<String> = observe(PreferenceKeys.INFERENCE_MODE, "mixed_smart")
+    val inferenceMode: Flow<String> = observe(PreferenceKeys.INFERENCE_MODE, "mixed_inference")
+        .map { if (it == "mixed_smart" || it == "mixed_fixed" || it == "edge") "mixed_inference" else it }
 
     suspend fun saveDeviceId(deviceId: String) {
         securePrefs.edit()

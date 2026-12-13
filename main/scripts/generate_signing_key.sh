@@ -2,7 +2,7 @@
 # EchoVision — generate_signing_key.sh
 # Run this ONCE on your development machine to generate the OTA signing keypair.
 # The private key (echovision_update.pem) must be kept SECRET — do NOT commit to git.
-# The public key is embedded in bootstrap.py.
+# The public key is embedded in main/edge/ota_public.pem.
 set -euo pipefail
 
 KEY_DIR="${1:-./ota_keys}"
@@ -17,9 +17,9 @@ chmod 600 "${KEY_DIR}/echovision_update.pem"
 echo ""
 echo "=== Keys generated ==="
 echo "Private key: ${KEY_DIR}/echovision_update.pem  ← KEEP SECRET, do not commit"
-echo "Public key:  ${KEY_DIR}/echovision_update_public.pem  ← paste into bootstrap.py"
+echo "Public key:  ${KEY_DIR}/echovision_update_public.pem  ← paste into main/edge/ota_public.pem"
 echo ""
-echo "--- PUBLIC KEY (paste into bootstrap.py DEVELOPER_PUBLIC_KEY_PEM) ---"
+echo "--- PUBLIC KEY (paste into main/edge/ota_public.pem) ---"
 cat "${KEY_DIR}/echovision_update_public.pem"
 echo ""
 echo "To sign an update bundle manifest.json:"

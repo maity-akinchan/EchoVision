@@ -119,7 +119,8 @@ class UnifiedFrameProcessor(
             try {
                 // Keep a small copy of the frame for the Voice Agent
                 lastAgentFrame?.recycle()
-                lastAgentFrame = Bitmap.createScaledBitmap(bitmap, 640, (640f * bitmap.height / bitmap.width).toInt(), true)
+                val preview = Bitmap.createScaledBitmap(bitmap, 640, (640f * bitmap.height / bitmap.width).toInt().coerceIn(1, 1280), true)
+                lastAgentFrame = if (preview === bitmap) bitmap.copy(Bitmap.Config.ARGB_8888, false) else preview
 
                 val result = processInternal(bitmap, frame, frameType, piDetections)
                 _lastResult.value = result

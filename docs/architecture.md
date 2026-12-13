@@ -1,4 +1,4 @@
-# EchoVision Architecture (v2.1.0)
+# EchoVision Architecture (v2.2.0)
 
 EchoVision is an assistive-vision system designed to help blind users understand their environment through object detection, face recognition, OCR, and spatial awareness. It utilizes a hybrid architecture combining a wearable edge device and a mobile hub.
 
@@ -12,7 +12,7 @@ The system consists of two primary components:
 graph TD
     subgraph "Android Hub (Kotlin/Jetpack Compose)"
         A[UI: Status / Settings / Logs / Faces / Live] --> B[BLE Client - Kable]
-        A --> C[P2P Bridge Client]
+        A --> C[TCP Receiver]
         A --> D[GeminiProcessor]
         A --> E[FaceRecognitionEngine - MLKit + MobileFaceNet]
         A --> F[OcrProcessor - MLKit Text Recognition]
@@ -41,11 +41,11 @@ graph TD
 |-----------|------|---------|
 | **StatusScreen** | `ui/status/StatusScreen.kt` | Main dashboard: connection status, heartbeat, detections, OCR button, face registration |
 | **SettingsScreen** | `ui/settings/SettingsScreen.kt` | Model selector, volume, delay, language, TTS, Gemini toggles (all persisted to DataStore) |
-| **LiveStreamScreen** | `ui/livestream/LiveStreamScreen.kt` | Real-time MJPEG rendering with BLE chunk reassembly (~2 fps) |
+| **LiveStreamScreen** | `ui/livestream/LiveStreamScreen.kt` | Live camera preview |
 | **FacesScreen** | `ui/faces/FacesScreen.kt` | Registered face management (list, delete, register) |
 | **LogsScreen** | `ui/logs/LogsCompose.kt` | Terminal-style BLE message log viewer |
 | **PiConnectionManager** | `connection/pi/PiConnectionManager.kt` | BLE client (Kable), state hub, command routing, connect_ack sync |
-| **P2pManager** | `p2p/P2pManager.kt` | Wi-Fi Direct group owner, HMAC-authenticated image receiver |
+| **P2pManager** | `p2p/P2pManager.kt` | TCP image receiver |
 | **GeminiProcessor** | `ml/GeminiProcessor.kt` | Gemini 2.0 Flash API for natural language scene descriptions |
 | **FaceRecognitionEngine** | `ml/FaceRecognitionEngine.kt` | MLKit face detection + MobileFaceNet embedding + TTS |
 | **OcrProcessor** | `ml/OcrProcessor.kt` | MLKit Text Recognition for environmental text reading |
@@ -57,33 +57,31 @@ graph TD
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| **Coordinator** | `lua/main.lua` | Spawns all processes, health-checks, LED control, OTA signal |
 | **Bootstrap** | `bash/bootstrap.sh` | Systemd entry point, OTA apply, crash restart |
 | **InferenceEngine** | `python/inference.py` | Camera capture, motion detection, multi-model inference (YOLOX/MobileNetV3/RF-DETR), live stream, OCR capture |
 | **BLE Server** | `python/ble_server.py` | GATT server (bless), command routing, detection forwarding |
 | **BT Manager** | `python/bt_manager.py` | BlueZ pairing, bond management, stale-bond cleanup |
-| **P2P Bridge** | `python/p2p_bridge.py` | HMAC-authenticated JPEG transfer over Wi-Fi Direct TCP |
+| **P2P Bridge** | `python/p2p_bridge.py` | JPEG transfer over TCP |
 | **QR Pairing** | `python/qr_pairing.py` | Camera-based QR scanning for secret exchange |
 | **TTS Daemon** | `bash/speak.sh` | Reads named pipe, speaks via espeak-ng |
 
 ## Communication Channels
 
--   **Bluetooth Low Energy (BLE)**: Control commands, settings sync, heartbeat, low-bandwidth telemetry, and live stream chunks.
+-   **Bluetooth Low Energy (BLE)**: Control commands, settings sync, heartbeat, low-bandwidth telemetry.
 -   **P2P Bridge (Wi-Fi Direct)**: High-bandwidth data transfer (person crops for face recognition, OCR frames).
 
 ### BLE UUID Layout
 | UUID | Type | Purpose |
 |------|------|---------|
 | `0000ffe0-...` | Service | EchoVision service |
-| `0000ffe1-...` | TX (Notify) | Pi → Android: heartbeat, environment, stream_chunk, errors |
+| `0000ffe1-...` | TX (Notify) | Pi → Android: heartbeat, environment, errors |
 | `0000ffe2-...` | RX (Write) | Android → Pi: CONNECT, commands, settings |
-| `0000ffe3-...` | Trigger (Notify) | Person detection trigger for face recognition |
+| `0000ffe3-...` | Trigger (Notify) | Frame availability notifications |
 
 ### Message Types (JSON over BLE TX)
 - `connect_ack` — Pi confirms connection, sends current settings
 - `heartbeat` — Periodic alive signal with version
 - `environment` — Detection results array
-- `stream_chunk` — Live stream JPEG fragment (idx/total/data)
 - `error` — Error code + message
 
 ## Supported Models
@@ -100,6 +98,6 @@ graph TD
 -   **Connected Intelligence**: Gemini-powered natural language descriptions when online
 -   **Face Recognition**: MLKit + MobileFaceNet with persistent face database
 -   **OCR**: On-demand text reading via ML Kit
--   **Live Stream**: BLE-chunked MJPEG from Pi camera (~2 fps)
+-   **Live Stream**: Length-prefixed JPEG stream over TCP
 -   **Secure OTA**: Signed updates verified before application
 -   **High-Priority Alerts**: Traffic lights and stop signs bypass silence timer

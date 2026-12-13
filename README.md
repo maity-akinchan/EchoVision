@@ -1,47 +1,36 @@
 # EchoVision
 
-EchoVision is an innovative assistive-vision system that combines a wearable edge device with an Android mobile hub to provide users with real-time environmental awareness and object detection. The wearable edge component captures live video and utilizes on-device TensorFlow Lite models—such as YOLOX and MobileNet—to identify objects and obstacles, offering standalone text-to-speech feedback or communicating rich data to the Android application. By leveraging low-latency Bluetooth Low Energy for control and a high-bandwidth, HMAC-secured Wi-Fi Direct connection for streaming visual data, EchoVision ensures a responsive, secure, and reliable experience designed to aid users in navigating their surroundings.
+EchoVision pairs a Raspberry Pi camera with an Android app. The Pi runs object detection and speech. The app controls the camera over BLE and processes images for face recognition, text reading and document scans.
 
-## Project Structure
+**Use a trusted network.** Image and preview traffic uses plain TCP without authentication or encryption. Treat detections as supplementary information. They can miss obstacles.
 
-This repository is organized as follows:
+## Raspberry Pi
 
--   **`main/android/`**: The Android application source code (Hub).
--   **`main/edge/`**: The Python source code for the wearable device, including models and communication bridges.
--   **`main/scripts/`**: Setup and maintenance scripts for installing dependencies, generating keys, etc.
--   **`docs/`**: Detailed project documentation.
+For a blank SD card, use the [DietPi image builder and PWM setup](docs/sd_card.md). It targets the Zero 2 W with BCM GPIO 18/19 (physical pins 12/35). The instructions below are for an existing OS.
 
-## Documentation
+Use a 64-bit Bookworm installation with Raspberry Pi packages and a working camera. Run the installer as the intended service user with sudo access. It installs system packages, configures audio and writes systemd units.
 
-Comprehensive documentation is available in the `docs/` directory:
+1. From the repository root, run `bash main/scripts/install_pi_deps.sh`. Log back in if your hardware group membership changed.
+2. Supply the default TFLite detector at `main/models/yolo11n_float16.tflite`. Model weights are excluded from Git. The download helper covers only a subset of models and omits this default. Use matching class labels in `main/models/yolo11n_float16_labels.txt` or the bundled COCO fallback.
+3. Run `bash main/scripts/install_pi_deps.sh --check` for a read-only check of the Pi, Python dependencies and configured model. See [Zero 2 W recovery](docs/edge_system.md#zero-2-w-recovery) for troubleshooting.
+4. Start Bluetooth with `sudo systemctl start bluetooth`, then run `bash main/edge/src/bash/bootstrap.sh` in the foreground.
+5. Connect from Android and start the edge engines. Check the Pi log for model loading and camera errors. After testing, stop the foreground process before running `sudo systemctl enable --now echovision`.
 
--   [Architecture Overview](docs/architecture.md): Understand the hybrid system design.
--   [Edge System Details](docs/edge_system.md): Learn about `bootstrap.py`, `main.py`, and the OTA mechanism.
--   [Pairing & Communication](docs/pairing_and_communication.md): Details on BLE characteristics and P2P image transfer.
--   [Helper Scripts](docs/scripts.md): Guide to setup and installation scripts.
+## Android
 
-For a high-level index, see the [Documentation README](docs/README.md).
+Open `main/android` in Android Studio with JDK 17 and SDK 35. The app supports Android 8.0 and later. Supply the model assets needed for your selected features under `app/src/main/assets`. Use the same revision on both devices for distinct document and automatic OCR routing.
 
-## Quick Start (Edge Device)
+## Checks
 
-To set up the edge device (e.g., Raspberry Pi):
+Run these commands from the repository root on Linux with Python 3.11+, OpenSSL and Bash. The edge tests use temporary files, local TCP and stand-in workers.
 
-1.  Navigate to the scripts directory:
-    ```bash
-    cd main/scripts
-    ```
-2.  Install dependencies:
-    ```bash
-    ./install_pi_deps.sh
-    ```
-3.  Configure P2P:
-    ```bash
-    ./setup_p2p.sh
-    ```
-4.  Run the application (via bootstrap):
-    ```bash
-    cd ../edge/src
-    python3 bootstrap.py
-    ```
+```bash
+python3 -m unittest discover -s main/edge/tests -v
+(cd main/android && ./gradlew testDebugUnitTest assembleDebug)
+```
 
-For detailed instructions, refer to the documentation in `docs/`.
+See the [architecture](docs/architecture.md), [edge operations](docs/edge_system.md), [wire protocol](docs/pairing_and_communication.md) and [scripts](docs/scripts.md).
+
+## Upgrading to 2.2
+
+Deploy Android and Pi together because BLE framing changed. See [Git deployment and checks](docs/edge_system.md#updating-a-git-deployment) and the [packet format](docs/pairing_and_communication.md#ble-transport-in-22). The in-app updater follows the Pi checkout's upstream branch. It does not install Android packages or model weights.

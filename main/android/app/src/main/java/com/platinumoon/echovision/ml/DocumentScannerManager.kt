@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -154,7 +156,12 @@ object DocumentScannerManager {
         }
 
         scope.launch {
-            processScanResult(context, scanResult)
+            try {
+                processScanResult(context, scanResult)
+            } catch (e: Exception) {
+                Log.e(TAG, "Document import failed", e)
+                onScanComplete?.invoke("Document could not be saved")
+            }
         }
     }
 
@@ -163,7 +170,7 @@ object DocumentScannerManager {
         scanResult: GmsDocumentScanningResult
     ) {
         val timestamp = System.currentTimeMillis()
-        val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestamp))
+        val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(timestamp)) + "_" + java.util.UUID.randomUUID()
         val docDir = File(context.filesDir, "scanned_documents/$dateStr").apply { mkdirs() }
 
         val pageFiles = mutableListOf<File>()
@@ -181,16 +188,23 @@ object DocumentScannerManager {
                         input.copyTo(output)
                     }
                 }
+                check(destFile.length() > 0)
                 pageFiles.add(destFile)
                 Log.d(TAG, "Saved page ${idx + 1} to ${destFile.absolutePath}")
 
                 // Auto-OCR each page
                 if (autoOcrEnabled) {
                     try {
-                        val bitmap = BitmapFactory.decodeFile(destFile.absolutePath)
-                        if (bitmap != null) {
-                            val ocrResult = OcrProcessor.recognizeText(bitmap, "document_scanner")
-                            ocrTexts.add(ocrResult?.fullText ?: "")
+                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(destFile.absolutePath, options)
+                        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 3072) {
+                            options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+                        }
+                        options.inJustDecodeBounds = false
+                        val bitmap = requireNotNull(BitmapFactory.decodeFile(destFile.absolutePath, options))
+                        try {
+                            ocrTexts.add(OcrProcessor.recognizeText(bitmap, "document_scanner")?.fullText.orEmpty())
+                        } finally {
                             bitmap.recycle()
                         }
                     } catch (e: Exception) {
@@ -203,6 +217,11 @@ object DocumentScannerManager {
             }
         }
 
+        if (pageFiles.isEmpty() || pageFiles.size != pages.size) {
+            docDir.deleteRecursively()
+            error("Incomplete document import")
+        }
+
         // Save PDF
         var pdfFile: File? = null
         scanResult.pdf?.let { pdfResult ->
@@ -213,6 +232,7 @@ object DocumentScannerManager {
                         input.copyTo(output)
                     }
                 }
+                check(destPdf.length() > 0)
                 pdfFile = destPdf
                 Log.d(TAG, "Saved PDF (${pdfResult.pageCount} pages) to ${destPdf.absolutePath}")
             } catch (e: Exception) {
@@ -234,7 +254,7 @@ object DocumentScannerManager {
         )
 
         // Update state
-        _scannedDocuments.value = _scannedDocuments.value.toMutableList().apply { add(doc) }
+        _scannedDocuments.update { listOf(doc) + it }
         _lastScanResult.value = ScanResult(
             document = doc,
             success = true,
@@ -272,7 +292,7 @@ object DocumentScannerManager {
             val docs = docsDir.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
                 try {
                     val pages = dir.listFiles()?.filter { it.name.startsWith("page_") && it.name.endsWith(".jpg") }
-                        ?.sortedBy { it.name }?.map { it.absolutePath } ?: emptyList()
+                        ?.sortedBy { it.nameWithoutExtension.removePrefix("page_").toIntOrNull() }?.map { it.absolutePath } ?: emptyList()
                     val pdf = dir.listFiles()?.find { it.name == "document.pdf" }
                     val ocrFile = dir.listFiles()?.find { it.name == "ocr_text.txt" }
 
@@ -351,8 +371,17 @@ object DocumentScannerManager {
      * The actual frame will arrive via [processEdgeCameraFrame] when the Pi
      * sends the captured image over TCP.
      */
+    private var edgeTimeout: kotlinx.coroutines.Job? = null
+
     fun markEdgeScanRequested() {
+        edgeTimeout?.cancel()
         _isEdgeScanning.value = true
+        edgeTimeout = scope.launch {
+            delay(20_000)
+            if (_isEdgeScanning.compareAndSet(true, false)) {
+                onScanComplete?.invoke("No image received. Check the camera and Wi-Fi, then retry.")
+            }
+        }
         Log.i(TAG, "Edge camera scan requested — waiting for frame from Pi")
     }
 
@@ -366,38 +395,30 @@ object DocumentScannerManager {
      * @param bitmap   The image captured by the Pi edge camera
      */
     fun processEdgeCameraFrame(context: Context, bitmap: Bitmap) {
-        _isEdgeScanning.value = false
+        if (!_isEdgeScanning.compareAndSet(true, false)) {
+            bitmap.recycle()
+            return
+        }
+        edgeTimeout?.cancel()
         scope.launch {
             try {
                 val timestamp = System.currentTimeMillis()
-                val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestamp))
+                val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(timestamp)) + "_" + java.util.UUID.randomUUID()
                 val docDir = File(context.filesDir, "scanned_documents/$dateStr").apply { mkdirs() }
 
                 // Save the edge camera frame as page 1 (high quality for readability)
                 val destFile = File(docDir, "page_1.jpg")
                 destFile.outputStream().use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out))
                 }
                 val pageFiles = listOf(destFile)
                 Log.d(TAG, "Saved edge camera frame to ${destFile.absolutePath}")
 
                 // Auto-OCR the captured frame.
-                // Upscale for OCR so small text is detected by ML Kit, then recycle the copy.
                 var ocrText = ""
                 if (autoOcrEnabled) {
                     try {
-                        val ocrBitmap = if (bitmap.width < 2000) {
-                            val scale = 2000f / bitmap.width
-                            Bitmap.createScaledBitmap(
-                                bitmap,
-                                (bitmap.width * scale).toInt(),
-                                (bitmap.height * scale).toInt(),
-                                true
-                            )
-                        } else bitmap
-                        val result = OcrProcessor.recognizeText(ocrBitmap, "document_scanner")
-                        if (ocrBitmap !== bitmap) ocrBitmap.recycle()
-                        ocrText = result?.fullText ?: ""
+                        ocrText = OcrProcessor.recognizeText(bitmap, "document_scanner")?.fullText.orEmpty()
                     } catch (e: Exception) {
                         Log.e(TAG, "OCR failed for edge camera frame: ${e.message}")
                     }
@@ -416,7 +437,7 @@ object DocumentScannerManager {
                 )
 
                 // Update state
-                _scannedDocuments.value = _scannedDocuments.value.toMutableList().apply { add(doc) }
+                _scannedDocuments.update { listOf(doc) + it }
                 _lastScanResult.value = ScanResult(
                     document = doc,
                     success = true,

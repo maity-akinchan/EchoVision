@@ -1,277 +1,192 @@
 #!/bin/bash
-# EchoVision — bootstrap.sh
-# Watchdog: starts the BLE stack immediately on boot; defers inference/p2p/speak
-# until Android explicitly requests engine start via BLE 'start_engines' command.
-#
-# Boot sequence:
-#   Phase 1 (always): bt_manager.py + ble_server.py  — BLE + pairing only
-#   Phase 2 (on demand): speak.sh + inference.py + p2p_bridge.py — heavy ML stack
-#
-# Signal files (written by ble_server.py):
-#   /tmp/echovision/inference_start.signal  → start the inference stack
-#   /tmp/echovision/inference_stop.signal   → stop the inference stack (BLE stays up)
-#
-# Exit codes:
-#   0   = normal stop
-#   42  = OTA update requested — apply update, then restart
-#   *   = crash — restart after delay
+# Keep all worker PIDs in the supervisor shell. systemd restarts failed services.
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-EDGE_DIR="$(realpath "$SCRIPT_DIR/../..")"          # edge/
-CONFIG_DIR="$HOME/.config/echovision"
-UPDATE_DIR="$CONFIG_DIR/pending_update"
-BACKUP_DIR="$CONFIG_DIR/backup"
-
-log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [bootstrap] $*"; }
-
-# ── Rollback Health Check ─────────────────────────────────────────────────────
-check_health_and_rollback() {
-    if [ -f "$CONFIG_DIR/ota_verifying" ]; then
-        log "Verifying OTA startup health..."
-        sleep 5
-        # Only check BLE server — inference is now optional (deferred)
-        if pgrep -f "ble_server.py" > /dev/null; then
-            log "OTA verified successfully"
-            rm -f "$CONFIG_DIR/ota_verifying"
-        else
-            log "OTA health check failed! Rolling back..."
-            rm -f "$CONFIG_DIR/ota_verifying"
-            local bk
-            bk=$(ls -t "$BACKUP_DIR"/backup_*.tar.gz 2>/dev/null | head -1)
-            if [ -n "$bk" ]; then
-                log "Applying rollback from $bk"
-                tar -xzf "$bk" -C "$SCRIPT_DIR/.." 2>/dev/null || true
-                log "Rollback complete. Restarting..."
-                exec "$0" "$@"
-            else
-                log "No backup found for rollback!"
+BASH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EDGE_DIR="$(realpath "$BASH_DIR/../..")"
+PY_DIR="$EDGE_DIR/src/python"
+PY="$HOME/.venv/echovision/bin/python3"
+CONFIG="$HOME/.config/echovision"
+RUN=/tmp/echovision
+umask 077
+mkdir -p "$CONFIG"
+exec 9>"$CONFIG/bootstrap.lock"
+flock -n 9 || { echo "EchoVision already running"; exit 1; }
+[[ ! -L "$RUN" ]] || exit 1
+mkdir -p "$RUN"
+[[ -O "$RUN" ]] || exit 1
+chmod 700 "$RUN"
+rm -f "$RUN"/*.signal "$RUN"/*.pipe "$RUN"/*.jpg "$RUN"/.sending "$RUN"/*.trigger
+mkfifo "$RUN"/{detections,commands,tts,health}.pipe
+export ECHOVISION_HEALTH_PIPE="$RUN/health.pipe"
+exec 8<>"$ECHOVISION_HEALTH_PIPE"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2
+[[ -x "$PY" ]] || { echo "Missing $PY. Run main/scripts/install_pi_deps.sh"; exit 1; }
+args=(--detections "$RUN/detections.pipe" --commands "$RUN/commands.pipe"
+      --tts "$RUN/tts.pipe" --config "$CONFIG" --pairing "$RUN/pairing.trigger")
+core=()
+engines=()
+stop_workers() {
+    if (( $# )); then
+        kill -- "$@" 2>/dev/null || true
+        for _ in {1..20}; do
+            kill -0 -- "$@" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -KILL -- "$@" 2>/dev/null; then sleep 0.1; fi
+        # Do not wait indefinitely on a process stuck in a kernel driver.
+        for target in "$@"; do
+            if kill -0 -- "$target" 2>/dev/null; then
+                echo "Worker $target did not exit after SIGKILL" >&2
             fi
-        fi
-    fi
-}
-check_health_and_rollback
-
-# ── OTA apply ─────────────────────────────────────────────────────────────────
-apply_ota() {
-    local bundle
-    bundle=$(ls -t "$CONFIG_DIR"/ota_*.tar.gz 2>/dev/null | head -1)
-    [ -z "$bundle" ] && { log "OTA: no bundle found"; return 1; }
-
-    log "OTA: verifying bundle $bundle"
-    local pub_key="$EDGE_DIR/ota_public.pem"
-    if [ -f "$pub_key" ]; then
-        local manifest_sig manifest_json
-        manifest_sig=$(mktemp)
-        manifest_json=$(mktemp)
-        tar -xzf "$bundle" -O "update/manifest.json" > "$manifest_json" 2>/dev/null
-        tar -xzf "$bundle" -O "update/manifest.sig"  > "$manifest_sig"  2>/dev/null
-        if ! openssl dgst -sha256 -verify "$pub_key" -signature "$manifest_sig" "$manifest_json" &>/dev/null; then
-            log "OTA: signature INVALID — aborting"
-            rm -f "$manifest_sig" "$manifest_json" "$bundle"
-            return 1
-        fi
-        rm -f "$manifest_sig" "$manifest_json"
-        log "OTA: signature OK"
-    else
-        log "OTA: FATAL — ota_public.pem not found at $pub_key, refusing to apply unsigned bundle"
-        log "OTA: Generate the key pair with scripts/generate_signing_key.sh and commit ota_public.pem to the repo"
-        rm -f "$bundle"
-        return 1
-    fi
-
-    mkdir -p "$BACKUP_DIR"
-    local bk="$BACKUP_DIR/backup_$(date +%s).tar.gz"
-    tar -czf "$bk" -C "$SCRIPT_DIR/.." python/ 2>/dev/null || true
-    log "OTA: backup saved to $bk"
-
-    rm -rf "$UPDATE_DIR"; mkdir -p "$UPDATE_DIR"
-    if tar -tzf "$bundle" | grep -qE '^\/|\.\.'; then
-        log "OTA: bundle contains absolute paths or parent directory traversal — aborting"
-        return 1
-    fi
-    tar -xzf "$bundle" -C "$UPDATE_DIR" 2>/dev/null
-
-    local pre="$UPDATE_DIR/update/scripts/pre_install.sh"
-    [ -f "$pre" ] && bash "$pre"
-
-    local files_dir="$UPDATE_DIR/update/files"
-    if [ -d "$files_dir" ]; then
-        for fn in "$files_dir"/*; do
-            local base; base=$(basename "$fn")
-            [[ "$base" == "bootstrap.sh" || "$base" == "main.lua" ]] && continue
-            cp -f "$fn" "$SCRIPT_DIR/../python/$base"
-            log "OTA: updated $base"
         done
     fi
-
-    local post="$UPDATE_DIR/update/scripts/post_install.sh"
-    [ -f "$post" ] && bash "$post"
-
-    rm -rf "$UPDATE_DIR" "$bundle"
-    log "OTA: complete"
-    return 0
 }
-
-# ── Main execution ────────────────────────────────────────────────────────────
-mkdir -p "$CONFIG_DIR"
-log "EchoVision bootstrap starting (edge dir: $EDGE_DIR)"
-log "MODE: BLE-only boot — inference stack deferred until 'start_engines' command"
-
-# ── Clean previous state ──────────────────────────────────────────────────────
-log "Cleaning previous state..."
-pkill -f "inference.py"  || true
-pkill -f "ble_server.py" || true
-pkill -f "bt_manager.py" || true
-pkill -f "p2p_bridge.py" || true
-pkill -f "speak.sh"      || true
-rm -rf /tmp/echovision
-mkdir -p /tmp/echovision
-
-# ── Create named pipes ────────────────────────────────────────────────────────
-log "Creating named pipes..."
-mkfifo /tmp/echovision/detections.pipe 2>/dev/null || true
-mkfifo /tmp/echovision/commands.pipe   2>/dev/null || true
-mkfifo /tmp/echovision/tts.pipe        2>/dev/null || true
-
-# ── Define paths ──────────────────────────────────────────────────────────────
-PY_DIR="$EDGE_DIR/src/python"
-BASH_DIR="$EDGE_DIR/src/bash"
-VENV_PY="$HOME/.venv/echovision/bin/python3"
-
-# PIDs of optional inference stack (0 = not running)
-SPEAK_PID=0
-INF_PID=0
-P2P_PID=0
-
-# ── Helper: start inference stack ─────────────────────────────────────────────
-start_inference_stack() {
-    if [ "$INF_PID" -ne 0 ] && kill -0 "$INF_PID" 2>/dev/null; then
-        log "Inference stack already running (INF_PID=$INF_PID) — ignoring start signal"
-        return
-    fi
-    log "▶ Starting inference stack (requested via Android)..."
-
-    libcamerify $VENV_PY "$PY_DIR/inference.py" \
-        --detections /tmp/echovision/detections.pipe \
-        --commands   /tmp/echovision/commands.pipe \
-        --tts        /tmp/echovision/tts.pipe \
-        --config     "$CONFIG_DIR" \
-        --pairing    /tmp/echovision/pairing.trigger &
-    INF_PID=$!
-    log "  Started inference.py (PID: $INF_PID)"
-
-    $VENV_PY "$PY_DIR/p2p_bridge.py" &
-    P2P_PID=$!
-    log "  Started p2p_bridge.py (PID: $P2P_PID)"
-
-    # Notify Android engines are now running via the detections pipe
-    printf '{"type":"engines_status","running":true}\n' \
-        > /tmp/echovision/detections.pipe 2>/dev/null || true
-    log "▶ Inference stack up (INF=$INF_PID, P2P=$P2P_PID, SPEAK=$SPEAK_PID)"
-}
-
-# ── Helper: stop inference stack ──────────────────────────────────────────────
-stop_inference_stack() {
-    log "■ Stopping inference stack..."
-    [ "$INF_PID"   -ne 0 ] && { kill "$INF_PID"   2>/dev/null || true; }
-    [ "$P2P_PID"   -ne 0 ] && { kill "$P2P_PID"   2>/dev/null || true; }
-    INF_PID=0; P2P_PID=0
-    printf '{"type":"engines_status","running":false}\n' \
-        > /tmp/echovision/detections.pipe 2>/dev/null || true
-    log "■ Inference stack stopped. BLE stack remains active."
-}
-
-# ── Phase 1: Start Core Services (BLE, Pairing, TTS) ─────────────────────────
-log "Phase 1: Starting Core Services..."
-
-bash "$BASH_DIR/speak.sh" /tmp/echovision/tts.pipe &
-SPEAK_PID=$!
-log "  Started speak.sh (PID: $SPEAK_PID)"
-
-
-
-$VENV_PY "$PY_DIR/bt_manager.py" &
-BT_PID=$!
-log "  Started bt_manager.py (PID: $BT_PID)"
-
-$VENV_PY "$PY_DIR/ble_server.py" \
-    --detections /tmp/echovision/detections.pipe \
-    --commands   /tmp/echovision/commands.pipe \
-    --tts        /tmp/echovision/tts.pipe \
-    --config     "$CONFIG_DIR" \
-    --pairing    /tmp/echovision/pairing.trigger &
-BLE_PID=$!
-log "  Started ble_server.py (PID: $BLE_PID)"
-
-log "Phase 1 complete. Pi is discoverable via BLE. Inference stack idle."
-log "Send 'start_engines' from Android (Settings) or SSH: touch /tmp/echovision/inference_start.signal"
-
-# ── Signal / OTA monitor loop ─────────────────────────────────────────────────
-(
-    while true; do
-        if [ -f "/tmp/echovision/inference_start.signal" ]; then
-            rm -f "/tmp/echovision/inference_start.signal"
-            start_inference_stack
-        fi
-
-        if [ -f "/tmp/echovision/inference_stop.signal" ]; then
-            rm -f "/tmp/echovision/inference_stop.signal"
-            stop_inference_stack
-        fi
-
-        if [ -f "$CONFIG_DIR/ota_signal.json" ]; then
-            log "OTA signal detected!"
-            rm -f "$CONFIG_DIR/ota_signal.json"
-            kill "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
-            stop_inference_stack
-            exit 42
-        fi
-
-        sleep 2
-
-        if [ -f "/tmp/echovision/git_restart.signal" ]; then
-            log "Git restart signal detected — restarting all services"
-            rm -f "/tmp/echovision/git_restart.signal"
-            kill "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
-            stop_inference_stack
-            sleep 2
-            exec "$0" "$@"
-        fi
-    done
-) &
-MONITOR_PID=$!
-
-# ── Cleanup trap ──────────────────────────────────────────────────────────────
 cleanup() {
-    log "Received shutdown signal — terminating all components"
-    kill "$MONITOR_PID" 2>/dev/null || true
-    stop_inference_stack
-    kill "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
-    exit 0
+    if (( ${#engines[@]} )); then
+        stop_workers "-${engines[0]}" "${engines[1]}" "${core[@]}"
+    else
+        stop_workers "${core[@]}"
+    fi
+    engines=()
+    core=()
 }
-trap cleanup SIGINT SIGTERM
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+restart() {
+    cleanup
+    exec 9>&-
+    exec bash "$BASH_DIR/bootstrap.sh"
+}
+status() {
+    # A missing BLE reader must never block shutdown.
+    timeout 1 bash -c 'echo "$1" > "$2"' _ \
+        "{\"type\":\"engines_status\",\"running\":$1}" "$RUN/detections.pipe" || true
+}
+rollback() {
+    tar -xzf "$CONFIG/backup.tar.gz" -C "$EDGE_DIR/src"
+    rm -f "$CONFIG/ota_verifying"
+}
+update() {
+    rm -f "$CONFIG/ota_signal.json"
+    local bundles=("$CONFIG"/ota_*.tar.gz)
+    [[ ${#bundles[@]} == 1 && -f ${bundles[0]} ]] || {
+        echo "Expected exactly one OTA bundle"
+        return
+    }
+    cleanup
+    tar -czf "$CONFIG/backup.tar.gz" -C "$EDGE_DIR/src" python/
+    touch "$CONFIG/ota_verifying"
+    if "$PY" "$PY_DIR/ota.py" "${bundles[0]}" "$EDGE_DIR/ota_public.pem" "$PY_DIR"; then
+        rm -f "${bundles[0]}"
+    else
+        rollback
+    fi
+    restart
+}
 
-log "Supervising BLE stack (BLE=$BLE_PID, BT=$BT_PID)..."
-
-# ── Wait for BLE stack (core services — must stay alive) ─────────────────────
-set +e
-wait -n "$BT_PID" "$BLE_PID"
-EXIT_CODE=$?
-set -e
-
-if [ -f "$CONFIG_DIR/ota_signal.json" ] || [ "$EXIT_CODE" -eq 42 ]; then
-    log "OTA requested — applying update"
-    kill "$MONITOR_PID" "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
-    stop_inference_stack
-    apply_ota || { log "OTA apply failed — continuing"; exit 1; }
-    touch "$CONFIG_DIR/ota_verifying"
-    log "Restarting after OTA for health check"
-    sleep 2
-    exec "$0" "$@"
-else
-    log "A core BLE process exited unexpectedly (code $EXIT_CODE). Triggering restart..."
-    kill "$MONITOR_PID" "$SPEAK_PID" "$BT_PID" "$BLE_PID" 2>/dev/null || true
-    stop_inference_stack
+bash "$BASH_DIR/speak.sh" "$RUN/tts.pipe" 8>&- 9>&- &
+core+=("$!")
+"$PY" "$PY_DIR/bt_manager.py" 8>&- 9>&- &
+core+=("$!")
+"$PY" "$PY_DIR/ble_server.py" "${args[@]}" 8>&- 9>&- &
+core+=("$!")
+started=$SECONDS
+ble=$started
+bt=$started
+last_notify=-10
+retries=0
+retry_at=0
+generation=0
+engine_started=0
+inference=0
+bridge=0
+fail_core() {
+    echo "Core failure: $1" >&2
+    if [[ -f "$CONFIG/ota_verifying" ]]; then
+        cleanup
+        rollback
+        restart
+    fi
     exit 1
-fi
+}
+stop_engines() {
+    if (( ${#engines[@]} )); then stop_workers "-${engines[0]}" "${engines[1]}"; fi
+    engines=()
+    rm -f "$RUN"/*.jpg "$RUN"/.sending
+    status false
+}
+start_engines() {
+    retry_at=0
+    engine_started=$SECONDS
+    inference=$SECONDS
+    bridge=$SECONDS
+    generation=$((generation + 1))
+    ECHOVISION_GENERATION=$generation setsid libcamerify "$PY" "$PY_DIR/inference.py" "${args[@]}" 8>&- 9>&- &
+    engines+=("$!")
+    "$PY" "$PY_DIR/p2p_bridge.py" 8>&- 9>&- &
+    engines+=("$!")
+    echo "Camera stack starting (PIDs ${engines[*]})"
+}
+while true; do
+    if [[ -n "${WATCHDOG_USEC:-}" ]] && (( SECONDS - last_notify >= 10 )); then
+        systemd-notify WATCHDOG=1 || echo "Could not notify systemd" >&2
+        last_notify=$SECONDS
+    fi
+    for pid in "${core[@]}"; do
+        if ! kill -0 "$pid" 2>/dev/null; then fail_core "worker $pid exited"; fi
+    done
+    if (( SECONDS - ble > 60 || SECONDS - bt > 60 )); then
+        fail_core "Bluetooth worker stalled"
+    fi
+    if [[ -f "$CONFIG/ota_verifying" ]] && (( ble > started && bt > started )); then
+        rm -f "$CONFIG/ota_verifying"
+    fi
+    if [[ -f "$RUN/git_restart.signal" ]]; then restart; fi
+    if [[ -f "$CONFIG/ota_signal.json" ]]; then update; fi
+
+    if [[ -f "$RUN/inference_stop.signal" ]]; then
+        rm -f "$RUN"/inference_{start,stop}.signal
+        retry_at=0
+        retries=0
+        stop_engines
+    elif (( ${#engines[@]} )); then
+        if [[ -f "$RUN/inference_start.signal" ]]; then
+            rm -f "$RUN/inference_start.signal"
+            if (( inference > engine_started )); then status true; fi
+        fi
+        if ! kill -0 "${engines[0]}" 2>/dev/null || ! kill -0 "${engines[1]}" 2>/dev/null ||
+           (( SECONDS - inference > 60 || SECONDS - bridge > 120 )); then
+            echo "Camera stack exited or stalled" >&2
+            stop_engines
+            if (( retries < 3 )); then
+                delay=$((5 << retries))
+                retry_at=$((SECONDS + delay))
+                retries=$((retries + 1))
+                echo "Camera retry $retries/3 in $delay seconds"
+            else
+                echo "Camera retries exhausted. BLE remains available for a manual start." >&2
+            fi
+        elif (( SECONDS - engine_started >= 300 )); then
+            retries=0
+        fi
+    elif [[ -f "$RUN/inference_start.signal" ]]; then
+        rm -f "$RUN/inference_start.signal"
+        retries=0
+        start_engines
+    elif (( retry_at && SECONDS >= retry_at )); then
+        start_engines
+    fi
+
+    # Ignore queued heartbeats from an earlier generation of the stack.
+    if read -r -t 0.5 worker pid <&8; then
+        case "$worker:$pid" in
+            "bt:${core[1]}") bt=$SECONDS ;;
+            "ble:${core[2]}") ble=$SECONDS ;;
+            "bridge:${engines[1]:-}") bridge=$SECONDS ;;
+            "inference:$generation")
+                if (( ! ${#engines[@]} )); then continue; fi
+                if (( inference == engine_started )); then status true; fi
+                inference=$SECONDS ;;
+        esac
+    fi
+done

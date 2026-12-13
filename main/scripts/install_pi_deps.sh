@@ -17,7 +17,34 @@ EDGE_DIR="$(realpath "$SCRIPT_DIR/../edge")"
 SRC_DIR="$EDGE_DIR/src"
 CONFIG_DIR="$HOME/.config/echovision"
 VENV_DIR="$HOME/.venv/echovision"
-LOG_FILE="/tmp/echovision_install.log"
+LOG_FILE="$CONFIG_DIR/install.log"
+if [[ ${1:-} == --check ]]; then exec bash "$SCRIPT_DIR/check_pi.sh"; fi
+FIRST_BOOT=false
+if [[ ${1:-} == --dietpi-first-boot && $EUID == 0 && -f /boot/dietpi.txt ]]; then
+    FIRST_BOOT=true
+    shift
+fi
+[[ $# == 0 ]] || { echo "Usage: bash $0 [--check]"; exit 2; }
+$FIRST_BOOT || [[ $EUID != 0 ]] || { echo "Run as the service user, without sudo. The installer calls sudo as needed."; exit 1; }
+[[ $(uname -m) == aarch64 && -d /run/systemd/system ]] || {
+    echo "Requires 64-bit ARM Linux with systemd. Use --check for diagnostics."
+    exit 1
+}
+USER=$(id -un)
+[[ "$SRC_DIR" =~ ^/[a-zA-Z0-9_./-]+$ && "$HOME" =~ ^/[a-zA-Z0-9_./-]+$ ]] || {
+    echo "Use a checkout and home path without spaces or special characters"
+    exit 1
+}
+if $FIRST_BOOT; then
+    USER=dietpi
+    VENV_DIR=/home/dietpi/.venv/echovision
+    export DEBIAN_FRONTEND=noninteractive
+    as_root() { "$@"; }
+else
+    sudo -v
+    as_root() { sudo "$@"; }
+fi
+export UV_CONCURRENT_DOWNLOADS=1 UV_CONCURRENT_INSTALLS=1 OPENBLAS_NUM_THREADS=1
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 ok()     { echo -e "  ${GREEN}[OK]${NC}      $*"; }
@@ -44,25 +71,12 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "0/6  Swap"
 # ─────────────────────────────────────────────────────────────────────────────
-if $IS_DIETPI; then
-    if swapon --show 2>/dev/null | grep -q .; then
-        ok "Swap active ($(free -m | awk '/Swap:/{print $2}') MB)"
-    else
-        warn "No swap detected — enable via: dietpi-config > Performance Options > Zram"
-    fi
+if swapon --noheadings --show | grep . >/dev/null; then
+    ok "Swap active"
 else
-    SFILE="/etc/dphys-swapfile"
-    if grep -q "CONF_SWAPSIZE=" "$SFILE" 2>/dev/null; then
-        csw=$(grep "CONF_SWAPSIZE=" "$SFILE" | grep -o '[0-9]*')
-        if [ "${csw:-0}" -lt 512 ]; then
-            act "Bumping swap to 512 MB"
-            sudo sed -i 's/CONF_SWAPSIZE=.*/CONF_SWAPSIZE=512/' "$SFILE"
-            sudo dphys-swapfile setup; sudo dphys-swapfile swapon
-        else ok "Swap ${csw} MB"; fi
-    fi
+    warn "No swap detected. Consider zram on a 512 MB board."
 fi
 
-# ─────────────────────────────────────────────────────────────────────────────
 hdr "1/6  System Packages (apt — zero compilation)"
 # ─────────────────────────────────────────────────────────────────────────────
 pkg_ok() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
@@ -79,7 +93,7 @@ chk() {
 chk "Python 3"           python3
 
 # Camera (system python3-picamera2 avoids pip picamera2 build)
-chk "Camera"             libcamera-apps-lite libcamera-dev python3-picamera2 libzbar0
+chk "Camera"             libcamera-v4l2 libcamera-tools python3-picamera2 libzbar0
 
 # GPIO — pre-built .deb for lgpio C extension
 chk "GPIO"               python3-lgpio
@@ -96,16 +110,14 @@ chk "Audio (ALSA + TTS)" alsa-utils espeak-ng espeak-ng-data
 # Bluetooth
 chk "Bluetooth"          bluez bluez-tools
 
-# Lua runtime + modules (coordinator + settings)
-chk "Lua"                lua5.4 lua-cjson
 
 # Network / misc tools
-chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl
+chk "Network tools"      iw wpasupplicant iproute2 jq openssl curl util-linux coreutils git
 
 if [ ${#need[@]} -gt 0 ]; then
     act "Running apt-get install"
-    sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends "${need[@]}"
+    as_root apt-get update -qq
+    as_root apt-get install -y --no-install-recommends "${need[@]}"
     ok "apt install complete"
 else
     ok "All system packages present — skipping apt-get update"
@@ -118,14 +130,15 @@ hdr "2/6  Audio (ALSA / snd_bcm2835 PWM)"
 if lsmod | grep -q snd_bcm2835 2>/dev/null; then
     ok "snd_bcm2835 loaded"
 else
-    sudo modprobe snd_bcm2835 2>/dev/null || true
+    as_root modprobe snd_bcm2835 2>/dev/null || true
     lsmod | grep -q snd_bcm2835 \
         && ok "snd_bcm2835 loaded now" \
         || warn "snd_bcm2835 not loaded — enable PWM audio via dietpi-config > Sound Card"
 fi
 
 ASOUND="$HOME/.asoundrc"
-if grep -q "pcm.!default" "$ASOUND" 2>/dev/null; then ok "~/.asoundrc present"
+if $FIRST_BOOT; then ok "Using DietPi PWM configuration"
+elif [[ -e "$ASOUND" ]]; then ok "~/.asoundrc present"
 else
     act "Writing ~/.asoundrc (BCM PWM default output)"
     cat > "$ASOUND" << 'EOF'
@@ -140,87 +153,21 @@ amixer -q sset PCM 50% 2>/dev/null && ok "ALSA PCM volume 50%" \
 # ─────────────────────────────────────────────────────────────────────────────
 hdr "3/6  Python venv (uv, pre-built wheels only)"
 # ─────────────────────────────────────────────────────────────────────────────
-# Ensure uv is available
-if ! command -v uv &>/dev/null; then
-    act "Installing uv"
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-fi
-export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-ok "uv $(uv --version)"
-
-# Packages to verify inside venv
-VERIFY_PKGS=(ai_edge_litert cv2 bless bleak cryptography)
-
-VENV_OK=true
-[ ! -f "$VENV_DIR/bin/python3" ] && VENV_OK=false
-if $VENV_OK; then
-    for pkg in "${VERIFY_PKGS[@]}"; do
-        "$VENV_DIR/bin/python3" -c "import $pkg" 2>/dev/null || { VENV_OK=false; break; }
-    done
-fi
-
-if $VENV_OK; then
-    # Also check pyzbar (may be in venv)
-    "$VENV_DIR/bin/python3" -c "import pyzbar" 2>/dev/null || VENV_OK=false
-fi
-
-if $VENV_OK; then
-    ok "Python venv healthy — all packages present"
+if $FIRST_BOOT; then
+    runuser -u dietpi -- bash /home/dietpi/EchoVision/main/scripts/install_pi_python.sh /home/dietpi/EchoVision/main/edge
 else
-    act "Creating/repairing venv at $VENV_DIR"
+    bash "$SCRIPT_DIR/install_pi_python.sh" "$EDGE_DIR"
+fi
+for tool in libcamerify bt-agent systemd-notify; do
+    command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
+done
 
-    # --system-site-packages: inherits apt packages (python3-lgpio, python3-gpiozero,
-    # python3-picamera2, python3-pil, python3-dbus, python3-gi) — zero compilation.
-    if [ ! -f "$VENV_DIR/bin/python3" ]; then
-        uv venv "$VENV_DIR" --python python3 --system-site-packages
-    fi
-
-    echo ""
-    echo "  Installing pip packages (all pre-built wheels or pure Python):"
-
-    # ai-edge-litert (LiteRT): Google's successor to tflite-runtime. Has native Python 3.13 wheels.
-    echo "  → ai-edge-litert (Google aarch64 wheel)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "ai-edge-litert"
-
-    # OpenCV headless: manylinux aarch64 wheel — NO compilation
-    echo "  → opencv-python-headless (manylinux aarch64 wheel)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "opencv-python-headless" "numpy<2"
-
-    # BLE stack: pure Python — NO compilation
-    echo "  → bleak + bless (pure Python BLE)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "bleak" \
-        "bless"
-
-    # GPIO + Security + Imaging
-    echo "  → gpiozero, cryptography, Pillow"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "gpiozero==2.0.1" \
-        "cryptography" \
-        "Pillow"
-
-    # pyzbar: pure Python (ctypes → system libzbar0) — NO compilation
-    echo "  → pyzbar (pure Python, uses system libzbar0)"
-    uv pip install --python "$VENV_DIR/bin/python3" \
-        "pyzbar"
-
-    ok "pip packages installed — zero compilation used"
+hdr "4/6  ML Models"
+mkdir -p "$EDGE_DIR/../models"
+if ! find "$EDGE_DIR/models" "$EDGE_DIR/../models" -name '*.tflite' -size +8c -print -quit 2>/dev/null | grep . >/dev/null; then
+    warn "No weights detected. Supply main/models/yolo11n_float16.tflite before inference."
 fi
 
-# # ─────────────────────────────────────────────────────────────────────────────
-# hdr "4/6  ML Models"
-# # ─────────────────────────────────────────────────────────────────────────────
-# MODELS_DIR="$EDGE_DIR/models"
-# if find "$MODELS_DIR" -name "*.tflite" 2>/dev/null | grep -q .; then
-#     ok "Models present ($(find "$MODELS_DIR" -name "*.tflite" | wc -l) .tflite file(s))"
-# else
-#     act "Downloading ML models"
-#     bash "$SCRIPT_DIR/download_models.sh"
-# fi
-
-# ─────────────────────────────────────────────────────────────────────────────
 hdr "5/6  Bluetooth"
 # ─────────────────────────────────────────────────────────────────────────────
 BT_CONF="/etc/bluetooth/main.conf"
@@ -228,8 +175,8 @@ if grep -q "^Class = 0x20041C" "$BT_CONF" 2>/dev/null; then
     ok "Bluetooth class set (0x20041C)"
 else
     act "Setting Bluetooth class to 0x20041C"
-    sudo sed -i 's/^#*\s*Class\s*=.*/Class = 0x20041C/' "$BT_CONF" 2>/dev/null || \
-        echo "Class = 0x20041C" | sudo tee -a "$BT_CONF" >/dev/null
+    as_root sed -i 's/^#*\s*Class\s*=.*/Class = 0x20041C/' "$BT_CONF" 2>/dev/null || \
+        echo "Class = 0x20041C" | as_root tee -a "$BT_CONF" >/dev/null
 fi
 systemctl is-active --quiet bluetooth 2>/dev/null \
     && ok "bluetooth.service running" \
@@ -238,7 +185,7 @@ systemctl is-active --quiet bluetooth 2>/dev/null \
 # Write D-Bus policy to allow non-root users to host the EchoVision BLE GATT server
 DBUS_POLICY="/etc/dbus-1/system.d/echovision_ble.conf"
 act "Writing D-Bus policy for EchoVision BLE"
-cat << 'EOF' | sudo tee "$DBUS_POLICY" >/dev/null
+cat << 'EOF' | as_root tee "$DBUS_POLICY" >/dev/null
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -251,7 +198,7 @@ cat << 'EOF' | sudo tee "$DBUS_POLICY" >/dev/null
   </policy>
 </busconfig>
 EOF
-sudo systemctl reload dbus 2>/dev/null || true
+as_root systemctl reload dbus 2>/dev/null || true
 ok "D-Bus policy written and reloaded"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -264,6 +211,10 @@ hdr "6/6  systemd Services (written, NOT enabled)"
 #   sudo systemctl enable echovision echovision-pairing
 
 VENV_PY="$VENV_DIR/bin/python3"
+if $FIRST_BOOT; then
+    SRC_DIR=/home/dietpi/EchoVision/main/edge/src
+    CONFIG_DIR=/home/dietpi/.config/echovision
+fi
 BOOT_SH="$SRC_DIR/bash/bootstrap.sh"
 RELOAD=false
 
@@ -277,33 +228,19 @@ write_unit() {
         ok "$unit (unchanged)"
     else
         act "$unit"
-        sudo cp "$tmp" "$dest"
+        as_root install -m 0644 "$tmp" "$dest"
         RELOAD=true
     fi
     rm -f "$tmp"
 }
 
-write_unit "echovision.service" "[Unit]
-Description=EchoVision Edge (Lua coordinator)
-After=network-online.target bluetooth.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=$USER
-ExecStart=/bin/bash $BOOT_SH
-Restart=on-failure
-RestartSec=10
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target"
-
+unit=$(sed -e "s|@USER@|$USER|g" -e "s|@BOOT@|$BOOT_SH|g" "$EDGE_DIR/echovision.service.in")
+write_unit "echovision.service" "$unit"
 
 write_unit "echovision-pairing.service" "[Unit]
 Description=EchoVision QR Pairing (one-shot)
 After=echovision.service
+ConditionPathExists=!$CONFIG_DIR/device_secret.hex
 
 [Service]
 Type=oneshot
@@ -311,37 +248,30 @@ User=$USER
 ExecStart=$VENV_PY $SRC_DIR/python/qr_pairing.py
 StandardOutput=journal
 StandardError=journal
-ConditionPathExists=!$CONFIG_DIR/device_secret.hex
 
 [Install]
 WantedBy=multi-user.target"
 
-$RELOAD && sudo systemctl daemon-reload && ok "systemd reloaded"
 
 # Guard: disable and clean up any service accidentally enabled/created by older script versions
 if [ -f "/etc/systemd/system/echovision-p2p.service" ]; then
     act "Cleaning up obsolete echovision-p2p.service"
-    sudo systemctl stop echovision-p2p 2>/dev/null || true
-    sudo systemctl disable echovision-p2p 2>/dev/null || true
-    sudo rm -f "/etc/systemd/system/echovision-p2p.service"
+    as_root systemctl stop echovision-p2p 2>/dev/null || true
+    as_root systemctl disable echovision-p2p 2>/dev/null || true
+    as_root rm -f "/etc/systemd/system/echovision-p2p.service"
     RELOAD=true
 fi
 
-for svc in echovision echovision-pairing echovision-bt-agent; do
-    if systemctl is-enabled --quiet "$svc" 2>/dev/null; then
-        warn "$svc was enabled — disabling (enable manually after testing)"
-        sudo systemctl disable "$svc" 2>/dev/null || true
-    fi
-done
-
-# Make all scripts executable
-chmod +x "$SRC_DIR/bash/"*.sh "$SRC_DIR/lua/"*.lua 2>/dev/null || true
+if $RELOAD; then
+    as_root systemctl daemon-reload
+    ok "systemd reloaded"
+fi
 
 # Ensure user is in necessary groups for hardware access without sudo (fixes GPIO/camera permission denied)
-act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth)"
-for grp in gpio video render i2c bluetooth; do
+act "Ensuring $USER is in hardware groups (gpio, video, render, i2c, bluetooth, audio)"
+for grp in gpio video render i2c bluetooth audio; do
     if getent group "$grp" >/dev/null 2>&1; then
-        sudo usermod -a -G "$grp" "$USER" 2>/dev/null || true
+        as_root usermod -a -G "$grp" "$USER"
     fi
 done
 
@@ -350,7 +280,7 @@ echo "╔═══════════════════════�
 echo "║   EchoVision Setup Complete ✓  (zero compilation)              ║"
 echo "╠══════════════════════════════════════════════════════════════════╣"
 echo "║ Venv     : ~/.venv/echovision  (--system-site-packages)        ║"
-echo "║ Log      : /tmp/echovision_install.log                         ║"
+echo "║ Log      : ~/.config/echovision/install.log                         ║"
 echo "╠══════════════════════════════════════════════════════════════════╣"
 echo "║ Quick start (test before enabling at boot):                    ║"
 echo "║   sudo systemctl start bluetooth                               ║"

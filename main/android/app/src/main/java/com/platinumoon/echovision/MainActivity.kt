@@ -22,9 +22,8 @@ import com.platinumoon.echovision.ui.theme.EchoVisionTheme
 
 class MainActivity : ComponentActivity() {
     private val requestPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
-            val allGranted = permissions.entries.all { it.value }
-            if (allGranted) {
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            if (hasRequiredPermissions()) {
                 startPiService()
             } else {
                 showPermissionRationale()
@@ -64,6 +63,11 @@ class MainActivity : ComponentActivity() {
         } else {
             perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
+        return perms.toTypedArray()
+    }
+
+    private fun requestedPermissions(): Array<String> {
+        val perms = getRequiredPermissions().toMutableList()
         perms.add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
@@ -79,7 +83,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBlePermissions() {
-        val permissions = getRequiredPermissions()
+        val permissions = requestedPermissions()
         val missingPermissions = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
